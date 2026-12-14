@@ -22,3 +22,4 @@ Thumbs.db
 
 # Arduino IDE / arduino-cli export folder.
 /build/
+tools/textbits

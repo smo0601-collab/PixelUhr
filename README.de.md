@@ -11,8 +11,13 @@ Firmware-Version: `1.0.3` · Weboberflächen-Version: `1.0.0`
 PixelUhr basiert auf [PixelClock](https://github.com/mBlinkii/PixelClock) (MIT-Lizenz) und
 erweitert es um die unten beschriebenen Funktionen.
 
+<p align="center">
+  <img src="docs/images/matrix-vorschau.gif" alt="Vorschau der LED-Matrix: Countdown, Geburtstag, Müllabfuhr, Regenbogen-Lauftext, Kalenderwoche und Wetter" width="640">
+</p>
+
 ## Inhalt
 
+- [Bilder](#bilder)
 - [Funktionen](#funktionen)
 - [Hardware und Verkabelung](#hardware-und-verkabelung)
 - [Installation (einmalig per USB)](#installation-einmalig-per-usb)
@@ -22,6 +27,41 @@ erweitert es um die unten beschriebenen Funktionen.
 - [Speicher und Datensicherheit](#speicher-und-datensicherheit)
 - [Problembehandlung](#problembehandlung)
 - [Entwicklung](#entwicklung)
+
+## Bilder
+
+### Die Uhr
+
+| Uhrzeit | Datum | Wetter |
+|:---:|:---:|:---:|
+| <img src="docs/images/foto-uhrzeit.jpg" alt="Uhrzeit auf der Matrix" width="280"> | <img src="docs/images/foto-datum.jpg" alt="Datum auf der Matrix" width="280"> | <img src="docs/images/foto-wetter.jpg" alt="Wetter auf der Matrix" width="280"> |
+
+### Weboberfläche
+
+| Übersicht | Lauftext |
+|:---:|:---:|
+| <img src="docs/images/ui-overview.png" alt="Übersicht mit Uhrzeit, Wetter, Terminen und Live-Anzeige" width="420"> | <img src="docs/images/ui-texts.png" alt="Lauftexte mit Zeitplan" width="420"> |
+| **Termine** | **Anzeige / Seitenablauf** |
+| <img src="docs/images/ui-events.png" alt="Termine mit Countdown" width="420"> | <img src="docs/images/ui-display.png" alt="Seitenablauf und Helligkeit" width="420"> |
+| **Wetter** | **Wecker** |
+| <img src="docs/images/ui-weather.png" alt="Wettereinstellungen" width="420"> | <img src="docs/images/ui-alarms.png" alt="Wecker mit Summer" width="420"> |
+| **Hardware** | **Auf dem Handy** |
+| <img src="docs/images/ui-hardware.png" alt="Hardware-Einstellungen mit Summer-Pin" width="420"> | <img src="docs/images/ui-handy.png" alt="Weboberfläche auf dem Handy" width="200"> |
+
+Die Screenshots stammen aus dem Testserver (`tests/mock-server.mjs`) mit Beispieldaten.
+
+### Aufbau
+
+| Gehäuse und Matrix | ESP32 im Gehäuse |
+|:---:|:---:|
+| <img src="docs/images/bau-gehaeuse.jpg" alt="Gehäuseteile und LED-Matrix" width="420"> | <img src="docs/images/bau-esp32.jpg" alt="ESP32 im Gehäuse" width="420"> |
+| **Verkabelung** | **Fertig montiert** |
+| <img src="docs/images/bau-verkabelung.jpg" alt="Verkabelung" width="420"> | <img src="docs/images/bau-fertig.jpg" alt="Geschlossenes Gehäuse mit Taster" width="420"> |
+
+Die Fotos der Uhr und des Aufbaus stammen aus dem Ursprungsprojekt
+[PixelClock](https://github.com/mBlinkii/PixelClock); Gehäuse und Verkabelung sind unverändert.
+Die animierte Matrix-Vorschau oben wird mit der Schrift und den Symbolen der Firmware erzeugt
+(`tools/matrix_gif.py`).
 
 ## Funktionen
 

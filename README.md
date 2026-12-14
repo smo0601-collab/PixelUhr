@@ -10,6 +10,19 @@ Firmware `1.0.3` · Web interface `1.0.0` · Based on [PixelClock](https://githu
 
 The full documentation is in German: [README.de.md](README.de.md). Short summary:
 
+<p align="center">
+  <img src="docs/images/matrix-vorschau.gif" alt="LED matrix preview: countdown, birthday, waste collection, rainbow text, calendar week and weather" width="640">
+</p>
+
+## Screenshots
+
+| Clock | Web interface | Phone |
+|:---:|:---:|:---:|
+| <img src="docs/images/foto-uhrzeit.jpg" alt="Time on the matrix" width="260"> | <img src="docs/images/ui-overview.png" alt="Web interface overview" width="360"> | <img src="docs/images/ui-handy.png" alt="Web interface on a phone" width="150"> |
+
+More pictures (all web pages, build photos) are in the [German README](README.de.md#bilder).
+The UI is shown in German; English can be selected at the top right.
+
 ## Features
 
 - Free page sequence (15 page types) with a duration per page; empty pages are skipped
