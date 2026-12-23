@@ -1,0 +1,9 @@
+{
+  "name": "PixelUhr",
+  "short_name": "PixelUhr",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0d10",
+  "theme_color": "#0b0d10",
+  "icons": [{ "src": "/favicon.svg", "type": "image/svg+xml", "sizes": "any" }]
+}

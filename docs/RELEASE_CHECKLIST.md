@@ -11,7 +11,7 @@ Use this before publishing a release or pushing a public branch.
 - Run `pio run`.
 - Platform and library versions are pinned in `platformio.ini`. Update them
   deliberately, rebuild and keep the firmware below the 2,031,616-byte OTA slot
-  (PixelUhr 1.0.0: about 1.43 MB with core 2.0.17, 1.61 MB with core 3.3.9).
+  (PixelUhr 1.1.0: about 1.50 MB with core 2.0.17, 1.67 MB with core 3.3.9).
 - Run `python3 tools/embed_web.py` after every change in `data/` and commit `src/web_assets.h`.
 - Also compile once in the Arduino IDE (or arduino-cli) with Partition Scheme
   "Minimal SPIFFS (1.9MB APP with OTA)"; `partitions.csv` in the sketch folder is used automatically.

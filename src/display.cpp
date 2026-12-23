@@ -1,6 +1,7 @@
 #include "app_state.h"
 #include "display_internal.h"
 #include "features.h"
+#include "schedule_logic.h"
 #include "text_layout.h"
 #include "weather_icons.h"
 
@@ -66,6 +67,7 @@ void setupFastLed() {
   // Temporal dithering needs continuous refresh; our static frames are retained.
   FastLED.setDither(false);
   FastLED.setBrightness(config.brightness);
+  if (config.maxMilliamps) FastLED.setMaxPowerInVoltsAndMilliamps(5, config.maxMilliamps);
   FastLED.clear(true);
 }
 
@@ -76,14 +78,48 @@ constexpr int TEXT_LEFT_ICON_RIGHT_OFFSET_X = -1;
 constexpr int TEXT_LEFT_ICON_RIGHT_ICON_OFFSET_X = 1;
 constexpr int TEXT_RIGHT_ICON_LEFT_WEEKDAY_OFFSET_X = -1;
 
+// Smoothed light sensor value (0-4095), or -1 without a sensor.
+int ldrReading() {
+  static float smooth = -1;
+  static uint32_t lastSample = 0;
+  static uint8_t lastPin = 0;
+  if (!config.ldrPin) return -1;
+  const uint32_t now = millis();
+  if (lastPin != config.ldrPin) {
+    lastPin = config.ldrPin;
+    smooth = -1;
+  }
+  const uint32_t elapsed = now - lastSample;
+  if (smooth < 0 || elapsed >= 100) {
+    lastSample = now;
+    const int raw = analogRead(config.ldrPin);
+    // About 3 s time constant at any frame rate: a passing shadow does not
+    // make the clock flicker.
+    const float weight = 1.0f - expf(-static_cast<float>(elapsed) / 3000.0f);
+    smooth = smooth < 0 ? raw : smooth + (raw - smooth) * weight;
+  }
+  return static_cast<int>(smooth + 0.5f);
+}
+
 void updateBrightnessForTime() {
-  const uint8_t target = isNightTime() ? min(config.brightness, config.nightBrightness) : config.brightness;
+  const uint8_t night = min(config.brightness, config.nightBrightness);
+  uint8_t target = config.brightness;
+  if (isNightTime()) target = night;
+  else if (config.ldrPin) {
+    static uint8_t steady = 0;
+    const uint8_t wanted = schedule::ambientBrightness(ldrReading(), config.ldrDark, config.ldrBright, night, config.brightness);
+    // Ignore changes of one step, they would only cost frames.
+    if (abs(static_cast<int>(wanted) - steady) > 1 || wanted == night || wanted == config.brightness) steady = wanted;
+    target = steady;
+  }
+  if (displayBrightnessOverride >= 0) target = displayBrightnessOverride;
+  if (!displayOn) target = 0;
   FastLED.setBrightness(target);
 }
 
 bool isNightTime() {
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 10)) return !weather.isDay;
+  if (!clockTime(&timeinfo)) return !weather.isDay;
   if (config.nightMode == 1) {
     int16_t rise, set;
     if (sunTimesToday(rise, set)) {
@@ -97,7 +133,10 @@ bool isNightTime() {
     : (h >= config.nightStart && h < config.nightEnd);
 }
 
+static bool forceTextPlain = false;
+
 CRGB textPixelColor(int x, int y, CRGB fallback) {
+  if (forceTextPlain) return fallback;
   uint8_t mode = config.colorGradientMode;
   if (forceTextGradient && mode == 0) mode = 1;
   if (mode == 0) return fallback;
@@ -287,7 +326,7 @@ void drawTallNarrowChar(int x, int y, char c, CRGB color) {
 
 void drawLargeDateCentered(int y) {
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 10)) return;
+  if (!clockTime(&timeinfo)) return;
   char buffer[24];
   snprintf(buffer, sizeof(buffer), "%02d.%02d.%02d", timeinfo.tm_mday, timeinfo.tm_mon + 1, (timeinfo.tm_year + 1900) % 100);
   const String text(buffer);
@@ -329,7 +368,7 @@ void drawCompactTextCentered3x5(int y, const String &text, CRGB color) {
 
 void drawCompactDateCentered(int y) {
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 10)) return;
+  if (!clockTime(&timeinfo)) return;
   char buffer[40];
   snprintf(buffer, sizeof(buffer), "%02d.%02d.%04d", timeinfo.tm_mday, timeinfo.tm_mon + 1, timeinfo.tm_year + 1900);
   const String text(buffer);
@@ -346,7 +385,7 @@ void drawCompactDateCentered(int y) {
 
 void drawDateValue(int x, int y) {
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 10)) return;
+  if (!clockTime(&timeinfo)) return;
   char day[12];
   char month[12];
   snprintf(day, sizeof(day), "%02d", timeinfo.tm_mday);
@@ -395,11 +434,7 @@ void drawIndicator(uint8_t active, uint8_t count) {
 // thunderstorm stay more important).
 constexpr float WIND_ICON_KMH = 40.0f;
 
-const uint32_t *currentWeatherIcon() {
-  const int c = weather.weatherCode;
-  const bool night = isNightTime();
-  // fmaxf ignores a missing (NAN) value.
-  const float wind = fmaxf(weather.windSpeed, weather.windGust * 0.75f);
+static const uint32_t *weatherIconFor(int c, bool night, float wind) {
   const bool windy = !isnan(wind) && wind >= WIND_ICON_KMH;
   if (c >= 95) return icon_thunder;
   if (c == 56 || c == 57 || c == 66 || c == 67) return icon_sleet;
@@ -412,6 +447,15 @@ const uint32_t *currentWeatherIcon() {
   if (c == 3) return icon_cloud;
   if (c == 45 || c == 48) return icon_fog;
   return icon_unknown;
+}
+
+const uint32_t *currentWeatherIcon() {
+  // fmaxf ignores a missing (NAN) value.
+  return weatherIconFor(weather.weatherCode, isNightTime(), fmaxf(weather.windSpeed, weather.windGust * 0.75f));
+}
+
+void drawForecastIcon(int x, int y, uint8_t day) {
+  drawBitmapIcon(x, y, weatherIconFor(weather.forecast[day ? 1 : 0].weatherCode, false, NAN));
 }
 
 void drawWeatherIcon(int x, int y) {
@@ -522,10 +566,16 @@ String temperatureOverviewText() {
   return text;
 }
 
+// No valid time yet (no internet since the last power cut): dashes instead of
+// an invented time, with a blinking colon.
+static void drawFixedClockUnset() {
+  drawCenteredStyled3x5(1, (millis() / 1000) % 2 ? "-- --" : "--:--");
+}
+
 void drawClockPage() {
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 10)) {
-    drawText3x5(2, 1, "----", CRGB::Red);
+  if (!clockTime(&timeinfo)) {
+    drawFixedClockUnset();
     return;
   }
   if (config.displayMode == 1) {
@@ -541,7 +591,7 @@ void drawClockPage() {
 
 void drawDatePage() {
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 10)) {
+  if (!clockTime(&timeinfo)) {
     drawText3x5(3, 1, "NO TIME", CRGB::Red);
     return;
   }
@@ -585,12 +635,77 @@ void drawTestPattern() {
   }
 }
 
+// ---- Page transitions --------------------------------------------------------
+// The outgoing page is the last frame that was sent; the incoming page keeps
+// drawing normally and both are blended until the transition is over.
+constexpr uint32_t TRANSITION_MS = 400;
+static CRGB transitionFrom[MAX_LEDS];
+static uint32_t transitionStarted = 0;
+static bool transitionActive = false;
+
+static bool transitionRunning() { return transitionActive; }
+
+static void startTransition(uint32_t now) {
+  memcpy(static_cast<void *>(transitionFrom), displayFrame, ledCount * sizeof(CRGB));
+  transitionStarted = now;
+  transitionActive = true;
+}
+
+static void applyTransition(uint32_t now) {
+  const uint32_t elapsed = now - transitionStarted;
+  if (elapsed >= TRANSITION_MS) {
+    transitionActive = false;
+    return;
+  }
+  const uint8_t progress = elapsed * 255 / TRANSITION_MS;
+  if (config.transition == 1) {
+    for (uint16_t i = 0; i < ledCount; i++) leds[i] = blend(transitionFrom[i], leds[i], progress);
+    return;
+  }
+  const uint8_t eased = ease8InOutQuad(progress);
+  if (config.transition == 2) {
+    // Slide up. Walks each column from the top, so the rows still needed
+    // from the incoming page are read before they are overwritten.
+    const int shift = (config.height * eased) / 255;
+    for (int x = 0; x < config.width; x++) {
+      CRGB column[16];
+      const int height = min<int>(config.height, 16);
+      for (int y = 0; y < height; y++) column[y] = leds[min<uint16_t>(xy(x, y), MAX_LEDS - 1)];
+      for (int y = 0; y < height; y++) {
+        const int source = y + shift;
+        px(x, y, source < height ? transitionFrom[min<uint16_t>(xy(x, source), MAX_LEDS - 1)] : column[source - height]);
+      }
+    }
+    return;
+  }
+  const int edge = (config.width * eased) / 255;  // wipe from left to right
+  for (int y = 0; y < config.height; y++) {
+    for (int x = edge; x < config.width; x++) px(x, y, transitionFrom[min<uint16_t>(xy(x, y), MAX_LEDS - 1)]);
+    if (edge < config.width) px(edge, y, packedColor(config.colorPoint));
+  }
+}
+
+// Sunrise light: deep red, orange, then warm white over the whole matrix.
+static void drawSunrise(uint8_t level) {
+  const CRGB color = level < 128 ? blend(CRGB(60, 4, 0), CRGB(255, 90, 0), level * 2)
+                                 : blend(CRGB(255, 90, 0), CRGB(255, 190, 110), (level - 128) * 2);
+  fill_solid(leds, ledCount, color);
+  struct tm timeinfo;
+  if (!clockTime(&timeinfo)) return;
+  char buffer[12];
+  snprintf(buffer, sizeof(buffer), "%02d:%02d", timeinfo.tm_hour, timeinfo.tm_min);
+  forceTextPlain = true;
+  drawCenteredText3x5(1, buffer, CRGB::Black);
+  forceTextPlain = false;
+}
+
 uint32_t displayRenderInterval() {
   if (alarmRinging()) return 50;
+  if (transitionRunning()) return 30;
   const uint32_t pages = pagesFrameInterval();
   if (pages < 1000) return pages;
   if (chimeFlashActive(millis())) return 100;
-  if (millis() - bootStarted < BOOT_GREETING_MS || setupMode || config.colorGradientMode != 0) return 200;
+  if (millis() - bootStarted < BOOT_GREETING_MS || (setupMode && !clockIsSet()) || config.colorGradientMode != 0) return 200;
   return 1000;
 }
 
@@ -621,37 +736,56 @@ bool prepareDisplayFrame() {
   StateLock lock;
   static uint8_t previousBrightness = 255;
   static uint16_t previousCount = 0;
+  static uint32_t previousToken = 0;
   updateBrightnessForTime();
   const bool resetNotice = pendingFactoryWipe || resetCountdownSeconds > 0;
   const bool recoveryNotice = !resetNotice && recoveryCodeActive();
   const bool ringing = alarmRinging();
-  // Keep reset countdown, recovery code and alarms readable even when dimmed or off.
-  if ((resetNotice || recoveryNotice || ringing) && FastLED.getBrightness() < 48) FastLED.setBrightness(48);
+  const uint8_t sunrise = ringing ? 0 : sunriseLightLevel();
+  // Keep reset countdown, recovery code, alarms and important messages
+  // readable even when dimmed or off.
+  if ((resetNotice || recoveryNotice || ringing || notificationWakes()) && FastLED.getBrightness() < 48) FastLED.setBrightness(48);
+  // The sunrise light ignores night mode and climbs to the daytime brightness.
+  if (sunrise) FastLED.setBrightness(max<uint8_t>(4, scale8(max<uint8_t>(config.brightness, 64), sunrise)));
+  // A clock that lost its Wi-Fi keeps showing the time instead of the setup hint.
+  const bool setupPrompt = setupMode && (config.ssid.isEmpty() || !clockIsSet());
   const uint8_t brightness = FastLED.getBrightness();
   if (brightness == 0 && previousBrightness == 0) return false;
   fill_solid(leds, ledCount, CRGB::Black);
+  bool pagesShown = false;
   if (brightness == 0) {
     // Send black once; leave the matrix latched off without further transfers.
   } else if (resetNotice) {
     drawResetNotice();
   } else if (recoveryNotice) {
     drawCenteredText3x5(1, recoveryCodeText(), CRGB(255, 190, 20));
+  } else if (ringing) {
+    displayTest = false;
+    drawAlarm(millis());
   } else if (millis() - bootStarted < BOOT_GREETING_MS) {
     drawBootGreeting();
   } else if (displayTest && static_cast<int32_t>(millis() - displayTestUntil) < 0) {
     // The test pattern wins over the setup prompt so wiring can be checked
     // before any Wi-Fi is configured.
     drawTestPattern();
-  } else if (setupMode) {
+  } else if (sunrise && !notificationWakes()) {
+    drawSunrise(sunrise);
+  } else if (setupPrompt && !notificationWakes()) {
     drawSetupPrompt();
-  } else if (ringing) {
-    displayTest = false;
-    drawAlarm(millis());
   } else {
     displayTest = false;
-    pagesDraw(millis());
-    if (chimeFlashActive(millis())) drawChimeFrame();
+    const uint32_t now = millis();
+    pagesDraw(now);
+    const uint32_t token = pagesTransitionToken();
+    if (token != previousToken) {
+      previousToken = token;
+      if (config.transition && previousCount == ledCount && previousBrightness) startTransition(now);
+    }
+    pagesShown = true;
+    if (transitionActive) applyTransition(now);
+    if (chimeFlashActive(now)) drawChimeFrame();
   }
+  if (!pagesShown) transitionActive = false;
   // Qualified calls: FastLED 3.10.5 adds fl::memcmp/fl::memcpy, which argument-
   // dependent lookup would otherwise find for CRGB arrays (ambiguous overload).
   if (previousCount != ledCount || previousBrightness != brightness ||

@@ -9,6 +9,13 @@ constexpr uint8_t WEATHER_PROVIDER_MET_NORWAY = 3;
 constexpr uint8_t WEATHER_PROVIDER_WEATHER_API = 4;
 constexpr uint8_t WEATHER_PROVIDER_MAX = WEATHER_PROVIDER_WEATHER_API;
 
+struct DayForecast {
+  float temperatureMin = NAN;
+  float temperatureMax = NAN;
+  float precipProbability = NAN;
+  int weatherCode = -1;
+};
+
 struct WeatherReading {
   float temperature = NAN;
   float temperatureMax = NAN;
@@ -21,6 +28,7 @@ struct WeatherReading {
   float windSpeed = NAN;          // km/h
   float windGust = NAN;           // km/h
   float precipProbability = NAN;  // percent, today
+  DayForecast forecast[2];        // tomorrow and the day after (Open-Meteo, WeatherAPI)
 };
 
 // Apparent temperature from wind chill (cold) or heat index (warm) when the

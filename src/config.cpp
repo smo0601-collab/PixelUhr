@@ -25,6 +25,20 @@ String normalizeWifiCountry(String value) {
   return DEFAULT_WIFI_COUNTRY;
 }
 
+// Keeps the light sensor on an ADC1 pin (ADC2 is unusable while Wi-Fi runs)
+// that no other part uses, and the remaining new values in range.
+void normalizeHardwareConfig() {
+  if (config.ldrPin < 32 || config.ldrPin > 39 || config.ldrPin == 37 || config.ldrPin == 38 ||
+      config.ldrPin == config.dataPin || config.ldrPin == config.buzzerPin) config.ldrPin = 0;
+  if (config.ldrDark > 4095) config.ldrDark = 4095;
+  if (config.ldrBright > 4095) config.ldrBright = 4095;
+  if (config.transition > TRANSITION_MAX) config.transition = 0;
+  if (config.maxMilliamps && config.maxMilliamps < 300) config.maxMilliamps = 300;
+  if (config.maxMilliamps > 20000) config.maxMilliamps = 20000;
+  if (!config.mqttPort) config.mqttPort = 1883;
+  config.mqttHost.trim();
+}
+
 void loadConfig() {
   prefs.begin("pixeluhr", true);
   const uint8_t authConfigVersion = prefs.getUChar("authVer", 0);
@@ -91,6 +105,17 @@ void loadConfig() {
   config.nightMode = prefs.getUChar("nightMode", config.nightMode);
   config.buzzerPin = prefs.getUChar("buzPin", config.buzzerPin);
   config.buzzerActiveLow = prefs.getBool("buzLow", config.buzzerActiveLow);
+  config.transition = prefs.getUChar("transit", config.transition);
+  config.maxMilliamps = prefs.getUShort("maxMa", config.maxMilliamps);
+  config.ldrPin = prefs.getUChar("ldrPin", config.ldrPin);
+  config.ldrDark = prefs.getUShort("ldrDark", config.ldrDark);
+  config.ldrBright = prefs.getUShort("ldrBright", config.ldrBright);
+  config.mqttEnabled = prefs.getBool("mqOn", config.mqttEnabled);
+  config.mqttHost = prefs.getString("mqHost", "");
+  config.mqttPort = prefs.getUShort("mqPort", config.mqttPort);
+  config.mqttUser = prefs.getString("mqUser", "");
+  config.mqttPassword = prefs.getString("mqPass", "");
+  config.mqttDiscovery = prefs.getBool("mqDisc", config.mqttDiscovery);
   if (config.colorGradientMode == 255) config.colorGradientMode = prefs.getBool("colGrad", false) ? 1 : 0;
   prefs.end();
 
@@ -121,6 +146,7 @@ void loadConfig() {
   config.pageOrder = normalizePageOrder(config.pageOrder);
   config.nightMode = constrain(config.nightMode, 0, 1);
   if (config.buzzerPin == config.dataPin) config.buzzerPin = 0;
+  normalizeHardwareConfig();
   config.hostname = sanitizeHostname(config.hostname);
   config.adminUsername = sanitizeHostname(config.adminUsername);
   config.wifiCountry = normalizeWifiCountry(config.wifiCountry);
@@ -244,6 +270,17 @@ void saveConfig() {
   if (!prefs.isKey("nightMode") || prefs.getUChar("nightMode") != c.nightMode) prefs.putUChar("nightMode", c.nightMode);
   if (!prefs.isKey("buzPin") || prefs.getUChar("buzPin") != c.buzzerPin) prefs.putUChar("buzPin", c.buzzerPin);
   if (!prefs.isKey("buzLow") || prefs.getBool("buzLow") != c.buzzerActiveLow) prefs.putBool("buzLow", c.buzzerActiveLow);
+  if (!prefs.isKey("transit") || prefs.getUChar("transit") != c.transition) prefs.putUChar("transit", c.transition);
+  if (!prefs.isKey("maxMa") || prefs.getUShort("maxMa") != c.maxMilliamps) prefs.putUShort("maxMa", c.maxMilliamps);
+  if (!prefs.isKey("ldrPin") || prefs.getUChar("ldrPin") != c.ldrPin) prefs.putUChar("ldrPin", c.ldrPin);
+  if (!prefs.isKey("ldrDark") || prefs.getUShort("ldrDark") != c.ldrDark) prefs.putUShort("ldrDark", c.ldrDark);
+  if (!prefs.isKey("ldrBright") || prefs.getUShort("ldrBright") != c.ldrBright) prefs.putUShort("ldrBright", c.ldrBright);
+  if (!prefs.isKey("mqOn") || prefs.getBool("mqOn") != c.mqttEnabled) prefs.putBool("mqOn", c.mqttEnabled);
+  if (!prefs.isKey("mqHost") || prefs.getString("mqHost") != c.mqttHost) prefs.putString("mqHost", c.mqttHost);
+  if (!prefs.isKey("mqPort") || prefs.getUShort("mqPort") != c.mqttPort) prefs.putUShort("mqPort", c.mqttPort);
+  if (!prefs.isKey("mqUser") || prefs.getString("mqUser") != c.mqttUser) prefs.putString("mqUser", c.mqttUser);
+  if (!prefs.isKey("mqPass") || prefs.getString("mqPass") != c.mqttPassword) prefs.putString("mqPass", c.mqttPassword);
+  if (!prefs.isKey("mqDisc") || prefs.getBool("mqDisc") != c.mqttDiscovery) prefs.putBool("mqDisc", c.mqttDiscovery);
   if (!prefs.isKey("colGrad") || prefs.getBool("colGrad") != (c.colorGradientMode != 0)) prefs.putBool("colGrad", c.colorGradientMode != 0);
   prefs.end();
 }

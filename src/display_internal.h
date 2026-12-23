@@ -8,6 +8,7 @@ void px(int x, int y, CRGB color);
 CRGB textPixelColor(int x, int y, CRGB fallback);
 void drawBitmapIcon(int x, int y, const uint32_t *icon);
 void drawWeatherIcon(int x, int y);
+void drawForecastIcon(int x, int y, uint8_t day);
 const uint32_t *currentWeatherIcon();
 void drawClockPage();
 void drawDatePage();
@@ -34,7 +35,9 @@ enum MessageIcon : uint8_t {
   ICON_MOON,
   ICON_WIFI,
   ICON_WEATHER,
-  ICON_HEART
+  ICON_HEART,
+  ICON_FORECAST,       // tomorrow
+  ICON_FORECAST_NEXT   // the day after
 };
 
 constexpr int MESSAGE_ICON_W = 9;

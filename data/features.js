@@ -3,12 +3,12 @@
 // message, currentLanguage, bindAction). Each editor saves through its own
 // JSON endpoint; the global save bar only covers the regular settings form.
 
-const pageTypeKeys = ["clock", "date", "weather", "weatherinfo", "texts", "events", "week", "sun", "moon", "quote", "news", "greeting", "wifi", "warning", "animation"];
+const pageTypeKeys = ["clock", "date", "weather", "weatherinfo", "texts", "events", "week", "sun", "moon", "quote", "news", "greeting", "wifi", "warning", "animation", "forecast"];
 const pageTypeLabels = {
   clock: "Uhrzeit", date: "Datum", weather: "Wetter", weatherinfo: "Wetterdetails", texts: "Lauftexte",
   events: "Termine und Feiertage", week: "Kalenderwoche", sun: "Sonnenaufgang und -untergang", moon: "Mondphase",
   quote: "Spruch des Tages", news: "Nachrichten", greeting: "Begrüßung", wifi: "WLAN-Signal",
-  warning: "Wetterwarnungen", animation: "Animation"
+  warning: "Wetterwarnungen", animation: "Animation", forecast: "Wettervorhersage"
 };
 const eventTypeIcons = ["icon-calendar", "icon-cake", "icon-trash", "icon-hourglass", "icon-suitcase", "icon-bell"];
 const eventTypeNames = ["Termin", "Geburtstag", "Müllabfuhr", "Countdown", "Urlaub", "Erinnerung"];
@@ -31,7 +31,7 @@ const feature = {
   editingEvent: -1,
   eventsFetchedAt: 0,
   maxTexts: 12,
-  maxEvents: 40,
+  maxEvents: 120,
   maxAlarms: 6
 };
 
@@ -425,13 +425,50 @@ const eventPresets = {
   christmas: () => ({ type: 3, name: currentLanguage === "de" ? "Weihnachten" : "Christmas", date: `${deviceToday().getFullYear()}-12-24`, repeat: 1, lead: 30, color: "#ff3030" }),
   newyear: () => ({ type: 3, name: currentLanguage === "de" ? "Silvester" : "New Year's Eve", date: `${deviceToday().getFullYear()}-12-31`, repeat: 1, lead: 7, color: "#ffc000" }),
   birthday: () => ({ type: 1, name: "", date: "", repeat: 1, lead: 7, color: "#ff50a0" }),
-  waste: () => ({ type: 2, name: currentLanguage === "de" ? "Gelbe Tonne" : "Recycling bin", date: isoDate(deviceToday()), repeat: 3, interval: 2, lead: 1, color: "#ffd000" }),
+  waste: () => ({ alert: 300, type: 2, name: currentLanguage === "de" ? "Gelbe Tonne" : "Recycling bin", date: isoDate(deviceToday()), repeat: 3, interval: 2, lead: 1, color: "#ffd000" }),
   vacation: () => ({ type: 4, name: currentLanguage === "de" ? "Urlaub" : "Vacation", date: "", repeat: 0, lead: 60, color: "#2090ff" }),
   appointment: () => ({ type: 0, name: "", date: isoDate(deviceToday()), repeat: 0, lead: 3, color: "#50b4ff" })
 };
 
 function newEvent(preset = {}) {
-  return { enabled: true, show: true, name: "", description: "", text: "", date: "", time: "", type: 0, repeat: 0, interval: 1, lead: 7, color: "#50b4ff", ...preset };
+  return { enabled: true, show: true, name: "", description: "", text: "", date: "", time: "", type: 0, repeat: 0, interval: 1, lead: 7, color: "#50b4ff", alert: null, ...preset };
+}
+
+// The clock leaves out default values to save memory.
+function completeEvents(events) {
+  return (events || []).map((event) => newEvent({ ...event, color: String(event.color || "#50b4ff").toLowerCase() }));
+}
+
+function compactEvents(events) {
+  const defaults = newEvent();
+  return events.map((event) => Object.fromEntries(Object.entries(event)
+    .filter(([key, value]) => ["name", "date"].includes(key) || value !== defaults[key])));
+}
+
+// Minutes before the start; all-day events start at midnight, so 300 is 19:00
+// on the evening before and -480 is 08:00 on the day itself.
+const timedAlerts = [[0, "Zur Uhrzeit"], [10, "10 Minuten vorher"], [30, "30 Minuten vorher"], [60, "1 Stunde vorher"],
+  [120, "2 Stunden vorher"], [1440, "1 Tag vorher"]];
+const dayAlerts = [[360, "Am Vorabend um 18:00"], [300, "Am Vorabend um 19:00"], [240, "Am Vorabend um 20:00"],
+  [-420, "Am Tag um 7:00"], [-480, "Am Tag um 8:00"], [-720, "Am Tag um 12:00"], [-1080, "Am Tag um 18:00"]];
+
+function fillAlertOptions(select, timed, value) {
+  const options = timed ? timedAlerts : dayAlerts;
+  const known = value === null || options.some(([minutes]) => minutes === value);
+  select.innerHTML = [["", "Keine"], ...options].map(([minutes, label]) => `<option value="${minutes}">${escapeHtml(tr(label))}</option>`).join("");
+  // Keep a value set through the API or an import that the list does not offer.
+  if (!known) select.insertAdjacentHTML("beforeend", `<option value="${Number(value)}">${escapeHtml(trFormat("{n} Minuten vorher", { n: value }))}</option>`);
+  select.value = value === null ? "" : String(value);
+}
+
+function readAlert(select) {
+  return select.value === "" ? null : Number(select.value);
+}
+
+function alertLabel(event) {
+  if (event.alert === null || event.alert === undefined) return "";
+  const match = (event.time ? timedAlerts : dayAlerts).find(([minutes]) => minutes === event.alert);
+  return match ? tr(match[1]) : trFormat("{n} Minuten vorher", { n: event.alert });
 }
 
 function eventWhen(event) {
@@ -450,9 +487,14 @@ function eventRepeatText(event) {
   return tr(repeatNames[repeat]);
 }
 
+function eventIsPast(event) {
+  return !nextOccurrence(event, deviceToday());
+}
+
 function renderEvents() {
   $("eventsCount").textContent = `${feature.events.length}/${feature.maxEvents}`;
   $("eventAddBtn").disabled = feature.events.length >= feature.maxEvents;
+  $("eventsCleanBtn").hidden = !feature.events.some(eventIsPast);
   const sorted = feature.events.map((event, index) => ({ event, index, next: nextOccurrence(event, deviceToday()) }))
     .sort((a, b) => (a.next ? a.next.getTime() : Infinity) - (b.next ? b.next.getTime() : Infinity));
   if (!sorted.length) {
@@ -466,7 +508,7 @@ function renderEvents() {
         <strong>${escapeHtml(event.name)}${event.time ? ` <span class="itemTime">${escapeHtml(event.time)}</span>` : ""}</strong>
         <span class="itemMeta">${escapeHtml(tr(eventTypeNames[event.type] || "Termin"))} · ${escapeHtml(eventRepeatText(event))} · ${escapeHtml(eventWhen(event))}</span>
         <span class="itemMeta">${escapeHtml(!event.show ? tr("Nur im Kalender") : Number(event.lead) === 0 ? tr("Auf der Uhr nur am Tag selbst")
-          : Number(event.lead) === 1 ? tr("Auf der Uhr ab 1 Tag vorher") : trFormat("Auf der Uhr ab {days} Tage vorher", { days: event.lead }))}</span>
+          : Number(event.lead) === 1 ? tr("Auf der Uhr ab 1 Tag vorher") : trFormat("Auf der Uhr ab {days} Tage vorher", { days: event.lead }))}${alertLabel(event) ? escapeHtml(` · ${tr("Erinnerung")}: ${alertLabel(event)}`) : ""}</span>
       </div>
       <div class="itemActions">
         <label class="check itemToggle"><input type="checkbox" data-role="toggle" ${event.enabled ? "checked" : ""} aria-label="${escapeHtml(tr("Aktiv"))}"></label>
@@ -493,6 +535,12 @@ function updateEventEditorFields() {
   const type = Number($("eventType").value);
   const repeat = Number($("eventRepeat").value);
   $("eventIntervalField").hidden = repeat !== 2 && repeat !== 3;
+  // Switching between timed and all-day changes what the reminder refers to.
+  const timed = Boolean($("eventTime").value);
+  if ($("eventAlert").dataset.timed !== String(timed)) {
+    $("eventAlert").dataset.timed = String(timed);
+    fillAlertOptions($("eventAlert"), timed, null);
+  }
   $("eventDateLabel").textContent = tr(type === 1 ? "Geburtsdatum (mit Jahr für das Alter)" : "Datum");
   const draft = readEventEditor();
   const next = nextOccurrence(draft, deviceToday());
@@ -518,6 +566,8 @@ function openEventEditor(index, preset) {
   $("eventColor").value = eventDraft.color || "#50b4ff";
   $("eventDescription").value = eventDraft.description || "";
   $("eventText").value = eventDraft.text || "";
+  $("eventAlert").dataset.timed = String(Boolean(eventDraft.time));
+  fillAlertOptions($("eventAlert"), Boolean(eventDraft.time), eventDraft.alert ?? null);
   $("eventShow").checked = eventDraft.show !== false;
   $("eventEnabled").checked = eventDraft.enabled !== false;
   updateEventEditorFields();
@@ -540,7 +590,8 @@ function readEventEditor() {
     repeat: Number($("eventRepeat").value),
     interval: clamp($("eventInterval").value, 1, 12),
     lead: clamp($("eventLead").value, 0, 366),
-    color: $("eventColor").value
+    color: $("eventColor").value,
+    alert: readAlert($("eventAlert"))
   };
 }
 
@@ -571,7 +622,7 @@ function applyEventEditor() {
 
 async function loadEvents() {
   const data = await featureFetch("/api/events");
-  feature.events = data.events || [];
+  feature.events = completeEvents(data.events);
   feature.upcoming = data.upcoming || [];
   feature.holidays = data.holidays || [];
   feature.maxEvents = data.max || feature.maxEvents;
@@ -580,8 +631,8 @@ async function loadEvents() {
 }
 
 async function saveEvents() {
-  const data = await featurePost("/api/events", { events: feature.events });
-  feature.events = data.events || [];
+  const data = await featurePost("/api/events", { events: compactEvents(feature.events) });
+  feature.events = completeEvents(data.events);
   feature.upcoming = data.upcoming || [];
   feature.holidays = data.holidays || [];
   markSaved("events");
@@ -615,7 +666,15 @@ function initEvents() {
     renderEvents();
     updateFeatureSaveState();
   });
-  for (const id of ["eventType", "eventRepeat", "eventDate", "eventInterval"]) {
+  $("eventsCleanBtn").addEventListener("click", () => {
+    feature.events = feature.events.filter((event) => !eventIsPast(event));
+    closeEventEditor();
+    renderEvents();
+    updateFeatureSaveState();
+    message("Vergangene Termine entfernt. Zum Übernehmen speichern.");
+  });
+  initIcsImport();
+  for (const id of ["eventType", "eventRepeat", "eventDate", "eventInterval", "eventTime"]) {
     $(id).addEventListener("input", updateEventEditorFields);
     $(id).addEventListener("change", updateEventEditorFields);
   }
@@ -632,7 +691,159 @@ function initEvents() {
   bindSave("eventsSaveBtn", saveEvents);
 }
 
+// ---- Calendar file import ----------------------------------------------------------
+
+let icsEntries = [];
+
+function selectedIcsEvents() {
+  const names = new Set([...$("icsNames").querySelectorAll("input:checked")].map((input) => input.value));
+  const existing = new Set(feature.events.map((event) => `${event.name}|${event.date}|${event.time}`));
+  return icsEntries.filter((event) => names.has(event.name) && !existing.has(`${event.name}|${event.date}|${event.time}`));
+}
+
+function updateIcsSummary() {
+  const selected = selectedIcsEvents();
+  const free = Math.max(0, feature.maxEvents - feature.events.length);
+  const count = Math.min(selected.length, free);
+  $("icsApplyBtn").disabled = !count;
+  $("icsSummary").textContent = !icsEntries.length ? "" : !selected.length
+    ? tr("Keine neuen Termine ausgewählt.")
+    : selected.length > free
+      ? trFormat("{total} Termine gefunden, Platz ist für die nächsten {count}.", { total: selected.length, count })
+      : trFormat("{count} Termine werden übernommen.", { count });
+}
+
+async function readIcsFile() {
+  icsEntries = [];
+  $("icsNames").innerHTML = "";
+  const file = $("icsFile").files[0];
+  if (!file) return updateIcsSummary();
+  const { events, unsupported } = icsToEvents(parseIcs(await file.text()), isoDate(deviceToday()));
+  icsEntries = events;
+  const counts = new Map();
+  for (const event of events) counts.set(event.name, (counts.get(event.name) || 0) + 1);
+  $("icsNames").innerHTML = [...counts].map(([name, count]) =>
+    `<label class="check"><input type="checkbox" value="${escapeHtml(name)}" checked>${escapeHtml(name)} <span class="itemMeta">${count}×</span></label>`).join("");
+  fillAlertOptions($("icsAlert"), events.length > 0 && events.every((event) => event.time), readAlert($("icsAlert")));
+  updateIcsSummary();
+  if (!events.length) $("icsSummary").textContent = tr("In der Datei stehen keine kommenden Termine.");
+  else if (unsupported) $("icsSummary").textContent += ` ${trFormat("{n} Serien mit besonderen Regeln wurden nur einmalig übernommen.", { n: unsupported })}`;
+}
+
+// Bins get the colour people know them by.
+function wasteColor(name) {
+  const rules = [[/gelb|wertstoff|verpackung|plastik/i, "#ffd000"], [/papier|blau|karton/i, "#2060ff"],
+    [/bio|braun|grün|garten/i, "#30c040"], [/glas/i, "#40d0c0"], [/schadstoff|sperr/i, "#ff4020"]];
+  return rules.find(([pattern]) => pattern.test(name))?.[1] || "#c8c8c8";
+}
+
+function initIcsImport() {
+  fillAlertOptions($("icsAlert"), false, 300);
+  const close = () => {
+    $("icsPanel").hidden = true;
+    $("icsFile").value = "";
+    icsEntries = [];
+    $("icsNames").innerHTML = "";
+    updateIcsSummary();
+  };
+  $("icsOpenBtn").addEventListener("click", () => {
+    $("icsPanel").hidden = false;
+    $("icsPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  $("icsCancelBtn").addEventListener("click", close);
+  $("icsFile").addEventListener("change", () => readIcsFile().catch(() => message("Die Datei konnte nicht gelesen werden.")));
+  $("icsNames").addEventListener("change", updateIcsSummary);
+  $("icsType").addEventListener("change", () => {
+    const waste = $("icsType").value === "2";
+    $("icsLead").value = waste ? "1" : "7";
+  });
+  $("icsApplyBtn").addEventListener("click", () => {
+    const type = Number($("icsType").value);
+    const lead = Math.max(0, Math.min(366, Number($("icsLead").value) || 0));
+    const alert = readAlert($("icsAlert"));
+    const added = selectedIcsEvents().slice(0, Math.max(0, feature.maxEvents - feature.events.length));
+    for (const event of added) {
+      feature.events.push(newEvent({ ...event, type, lead, alert, color: type === 2 ? wasteColor(event.name) : type === 1 ? "#ff50a0" : "#50b4ff" }));
+    }
+    close();
+    renderEvents();
+    updateFeatureSaveState();
+    messageText(trFormat("{count} Termine hinzugefügt. Zum Übernehmen speichern.", { count: added.length }));
+  });
+}
+
+// ---- Quick actions -------------------------------------------------------------------
+
+let timerEndsAt = 0;
+let timerTick = 0;
+
+function renderTimer() {
+  clearTimeout(timerTick);
+  const left = Math.max(0, Math.ceil((timerEndsAt - Date.now()) / 1000));
+  $("timerSetup").hidden = left > 0;
+  $("timerActive").hidden = left <= 0;
+  if (!left) return;
+  const hours = Math.floor(left / 3600);
+  $("timerRemaining").textContent = `${hours ? `${hours}:` : ""}${pad2(Math.floor(left / 60) % 60)}:${pad2(left % 60)}`;
+  if (!document.hidden) timerTick = setTimeout(renderTimer, 500);
+}
+
+async function startTimer(minutes) {
+  const seconds = Math.round(Math.max(1, Math.min(1440, Number(minutes) || 0)) * 60);
+  const label = $("timerLabel").value.trim();
+  await featurePost("/api/timer", { seconds, label });
+  timerEndsAt = Date.now() + seconds * 1000;
+  $("timerActiveLabel").textContent = label;
+  renderTimer();
+  scheduleLiveMatrix(200);
+}
+
+let displayIsOn = true;
+
+function renderDisplayPower() {
+  $("displayPowerBtn").textContent = tr(displayIsOn ? "Anzeige ausschalten" : "Anzeige einschalten");
+  $("displayPowerBtn").classList.toggle("primary", !displayIsOn);
+}
+
+function initQuickActions() {
+  const send = async () => {
+    const text = $("quickText").value.trim();
+    if (!text) {
+      message("Bitte einen Text eingeben.");
+      $("quickText").focus();
+      return;
+    }
+    await featurePost("/api/notify", { text, icon: "bell", sound: $("quickSound").checked, wake: true });
+    $("quickText").value = "";
+    scheduleLiveMatrix(200);
+    message("Die Nachricht läuft jetzt über die Uhr.");
+  };
+  bindAction("quickSendBtn", send);
+  $("quickText").addEventListener("keydown", (event) => { if (event.key === "Enter") $("quickSendBtn").click(); });
+  bindAction("timerStartBtn", () => startTimer($("timerMinutes").value));
+  for (const button of document.querySelectorAll("[data-timer]")) {
+    button.addEventListener("click", () => startTimer(button.dataset.timer).catch((error) => message(error.message)));
+  }
+  bindAction("timerStopBtn", async () => {
+    await featurePost("/api/timer", { seconds: 0 });
+    timerEndsAt = 0;
+    renderTimer();
+  });
+  bindAction("displayPowerBtn", async () => {
+    await featurePost("/api/display/power", { on: !displayIsOn });
+    displayIsOn = !displayIsOn;
+    renderDisplayPower();
+    scheduleLiveMatrix(300);
+  });
+  document.addEventListener("visibilitychange", renderTimer);
+}
+
 // ---- Alarms ----------------------------------------------------------------------
+
+function alarmWhen(alarm) {
+  if (!alarm.enabled) return tr("Ausgeschaltet");
+  return alarm.days ? "" : tr("Klingelt einmal zur nächsten passenden Zeit");
+}
 
 function renderAlarms() {
   $("alarmsCount").textContent = `${feature.alarms.length}/${feature.maxAlarms}`;
@@ -650,18 +861,21 @@ function renderAlarms() {
         <button class="iconButton ghost small" type="button" data-role="delete" aria-label="${escapeHtml(tr("Löschen"))}"><svg class="icon" aria-hidden="true"><use href="#icon-trash"></use></svg></button>
       </div>
       <div class="dayPicker">${dayOrder.map((day) => `<label class="dayChip"><input type="checkbox" data-day="${day}" ${alarm.days & (1 << day) ? "checked" : ""}><span>${dayNames()[day]}</span></label>`).join("")}</div>
+      <p class="itemMeta alarmWhen">${escapeHtml(alarmWhen(alarm))}</p>
       <div class="alarmOptions">
         <label class="inlineCheck"><input type="checkbox" data-field="buzzer" ${alarm.buzzer ? "checked" : ""}>${escapeHtml(tr("Summer"))}</label>
         <label class="inlineCheck"><input type="checkbox" data-field="flash" ${alarm.flash ? "checked" : ""}>${escapeHtml(tr("LED blinkt"))}</label>
         <label class="inlineNumber">${escapeHtml(tr("Dauer"))} <input type="number" min="1" max="30" data-field="duration" value="${alarm.duration}"> min</label>
         <label class="inlineNumber">${escapeHtml(tr("Schlummern"))} <input type="number" min="1" max="30" data-field="snooze" value="${alarm.snooze}"> min</label>
+        <label class="inlineNumber">${escapeHtml(tr("Lichtwecker"))} <input type="number" min="0" max="60" data-field="sunrise" value="${alarm.sunrise || 0}"> min</label>
+        <label class="inlineCheck"><input type="checkbox" data-field="skipHolidays" ${alarm.skipHolidays ? "checked" : ""}>${escapeHtml(tr("Nicht an Feiertagen"))}</label>
       </div>
     </div>`).join("");
 }
 
 function initAlarms() {
   $("alarmAddBtn").addEventListener("click", () => {
-    feature.alarms.push({ enabled: true, time: "07:00", days: 62, label: "", buzzer: true, flash: true, duration: 5, snooze: 9 });
+    feature.alarms.push({ enabled: true, time: "07:00", days: 62, label: "", buzzer: true, flash: true, duration: 5, snooze: 9, sunrise: 0, skipHolidays: false });
     renderAlarms();
     updateFeatureSaveState();
     $("alarmList").querySelector(".alarmCard:last-child .alarmTime")?.focus();
@@ -674,14 +888,14 @@ function initAlarms() {
     if (target.dataset.day !== undefined) {
       const bit = 1 << Number(target.dataset.day);
       alarm.days = target.checked ? alarm.days | bit : alarm.days & ~bit;
-      if (!alarm.days) alarm.days = 127;
     } else if (target.dataset.field) {
       const field = target.dataset.field;
       if (target.type === "checkbox") alarm[field] = target.checked;
-      else if (target.type === "number") alarm[field] = Math.max(1, Math.min(30, Number(target.value) || 1));
+      else if (target.type === "number") alarm[field] = Math.max(Number(target.min), Math.min(Number(target.max), Number(target.value) || Number(target.min)));
       else alarm[field] = target.value;
       if (field === "enabled") card.classList.toggle("isOff", !target.checked);
     }
+    card.querySelector(".alarmWhen").textContent = alarmWhen(alarm);
     updateFeatureSaveState();
   };
   $("alarmList").addEventListener("input", update);
@@ -830,6 +1044,9 @@ function refreshFeatureLanguage() {
   renderEvents();
   renderUpcoming();
   renderAlarms();
+  renderDisplayPower();
+  if (!eventDraft) fillAlertOptions($("eventAlert"), false, null);
+  fillAlertOptions($("icsAlert"), false, readAlert($("icsAlert")));
   setExtrasForm();
   renderNews();
   updateFeatureSaveState();
@@ -839,6 +1056,12 @@ function refreshFeatureLanguage() {
 }
 
 function updateFeatureStatus(status) {
+  $("quickPanel").hidden = status.displayOn === undefined;
+  displayIsOn = status.displayOn !== false;
+  renderDisplayPower();
+  timerEndsAt = status.timerRemaining ? Date.now() + status.timerRemaining * 1000 : 0;
+  $("timerActiveLabel").textContent = status.timerLabel || "";
+  renderTimer();
   for (const banner of document.querySelectorAll(".alarmBanner")) banner.hidden = !status.alarmRinging;
   if (typeof updateNightModeControls === "function" && $("nightMode")) updateNightModeControls();
   if (feature.loaded && Date.now() - feature.eventsFetchedAt > 10 * 60 * 1000 && !featureDirty("events")) {
@@ -856,7 +1079,7 @@ async function exportFeatureData() {
 
 async function importFeatureData(data) {
   if (Array.isArray(data.texts)) await featurePost("/api/texts", { texts: data.texts });
-  if (Array.isArray(data.events)) await featurePost("/api/events", { events: data.events });
+  if (Array.isArray(data.events)) await featurePost("/api/events", { events: compactEvents(completeEvents(data.events)) });
   if (Array.isArray(data.alarms)) await featurePost("/api/alarms", { alarms: data.alarms });
   if (data.extras && typeof data.extras === "object") await featurePost("/api/extras", { extras: data.extras });
   await loadFeatureData();
@@ -878,6 +1101,7 @@ function initFeatures() {
   initTexts();
   initEvents();
   initAlarms();
+  initQuickActions();
   initExtras();
   fillSelectedPageOptions();
   for (const id of ["pageOrderEditor", "textList", "eventList", "alarmList", "upcomingList", "overviewUpcomingList", "holidayList", "newsList", "textDays"]) {

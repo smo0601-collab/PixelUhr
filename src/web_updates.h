@@ -11,3 +11,4 @@ void handleFirmwareUpdateUpload(
   size_t len,
   bool final);
 void handleFirmwareUpdateDone(AsyncWebServerRequest *request);
+void handleFirmwareRollback(AsyncWebServerRequest *request);

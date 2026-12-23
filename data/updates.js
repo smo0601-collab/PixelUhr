@@ -1,5 +1,5 @@
 const littleFsVersionMarkerPrefix = "PIXELUHR_LITTLEFS_VERSION=";
-const littleFsVersionMarker = "PIXELUHR_LITTLEFS_VERSION=1.0.0";
+const littleFsVersionMarker = "PIXELUHR_LITTLEFS_VERSION=1.1.0";
 const littleFsVersion = littleFsVersionMarker.slice(littleFsVersionMarkerPrefix.length);
 let currentFirmwareVersion = "";
 let selectedFirmwareVersion = "";

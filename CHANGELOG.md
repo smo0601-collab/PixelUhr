@@ -1,5 +1,45 @@
 # Änderungen
 
+## PixelUhr 1.1.0 (Firmware 1.1.0, Weboberfläche 1.1.0)
+
+Update über WLAN möglich, alle Einstellungen bleiben erhalten.
+
+### Behoben
+
+- Nach einem Stromausfall ohne Internet zeigte die Uhr den Zeitpunkt, an dem die Firmware gebaut wurde, und Wecker konnten
+  danach falsch klingeln. Jetzt zeigt sie `--:--`, bis die Zeit stimmt, und übernimmt sie notfalls vom Browser.
+- War der Router beim Start aus, zeigte die Uhr dauerhaft den Setup-Hinweis und verdeckte einen klingelnden Wecker.
+- Nach einem WLAN-Ausfall verbindet sich die Uhr aktiv neu und öffnet nach 10 Minuten das Setup-WLAN. Die Uhrzeit läuft weiter.
+- Ein abgebrochener Firmware-Upload blockierte den nächsten Versuch; ein zweiter Upload konnte einen laufenden stören.
+- Termine mit Uhrzeit blieben den ganzen Tag stehen. Jetzt verschwinden sie eine Stunde nach Beginn.
+- Sonnenzeiten wurden nach einer geänderten Zeitzone erst am nächsten Tag neu berechnet.
+
+### Neu
+
+- Übersicht: Nachricht an die Uhr, Timer, Anzeige an/aus, Vorhersage für zwei Tage.
+- Wecker: Lichtwecker (bis 60 Minuten), einmalige Wecker, „Nicht an Feiertagen“.
+- Termine: Erinnerung mit Summer und Lauftext, Import von .ics-Dateien, bis zu 120 statt 40 Termine, „Vergangene löschen“.
+- Seite „Wettervorhersage“, Übergänge zwischen den Seiten, weitere Platzhalter, `{tage:12-24}` für jährliche Countdowns.
+- Helligkeitssensor (LDR) und Strombegrenzung für die LEDs (ab Werk 2000 mA).
+- MQTT mit automatischer Anmeldung in Home Assistant, HTTP-Schnittstelle (`docs/API.md`).
+- Uhr lässt sich als App-Symbol auf den Startbildschirm legen.
+
+### Sicherheit
+
+- Eine neue Firmware muss eine Minute laufen, sonst startet die vorherige wieder. Rückkehr auch von Hand möglich.
+- Hochgeladene Dateien werden geprüft (ESP32-Image, richtiger Chip, PixelUhr-Kennung).
+- Ohne Admin-Passwort nimmt die Uhr nur Zugriffe über lokale Adressen an (Schutz vor DNS-Rebinding).
+
+### Geändert
+
+- Seiten werden ab Werk überblendet. Abschalten unter *Anzeige → Seitenablauf*.
+- Sehr helle Bilder können durch die Strombegrenzung dunkler sein als bisher. Einstellen unter *Hardware*.
+
+### Geprüft
+
+- Läuft auf einer echten Uhr. Dazu beide ESP32-Cores (2.0.17: 1,50 MB, 3.3.9: 1,67 MB von 2,03 MB), Logik-Tests, eine
+  Simulation der Anzeige am PC, MQTT gegen einen echten Broker und die Weboberfläche im Browser.
+
 ## PixelUhr 1.0.3 (Firmware 1.0.3, Weboberfläche 1.0.0)
 
 ### Geändert

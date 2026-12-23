@@ -6,7 +6,7 @@ ESP32-Uhr für WS2812B/NeoPixel-LED-Matrizen (Standard 32×8) mit moderner, deut
 Weboberfläche: Uhrzeit, Datum, Wetter mit Symbolen, frei konfigurierbare Lauftexte, Termine mit
 Countdown, Feiertage, Wecker mit Summer, Nachrichten und vieles mehr.
 
-Firmware-Version: `1.0.3` · Weboberflächen-Version: `1.0.0`
+Firmware-Version: `1.1.0` · Weboberflächen-Version: `1.1.0`
 
 PixelUhr basiert auf [PixelClock](https://github.com/mBlinkii/PixelClock) (MIT-Lizenz) und
 erweitert es um die unten beschriebenen Funktionen.
@@ -68,27 +68,32 @@ Die animierte Matrix-Vorschau oben wird mit der Schrift und den Symbolen der Fir
 **Anzeige**
 - Uhrzeit, Datum und Wetter, drei Layouts, 12/24 h, eigene Farben und Farbverläufe
 - frei sortierbarer **Seitenablauf** mit eigener Dauer je Seite; Seiten ohne Inhalt werden übersprungen
-- 15 Seitentypen: Uhrzeit, Datum, Wetter, Wetterdetails, Lauftexte, Termine und Feiertage,
+- 16 Seitentypen: Uhrzeit, Datum, Wetter, Wetterdetails, Lauftexte, Termine und Feiertage,
   Kalenderwoche, Sonnenauf- und -untergang, Mondphase, Spruch des Tages, Nachrichten,
-  Begrüßung, WLAN-Signal, Wetterwarnungen, Animation
+  Begrüßung, WLAN-Signal, Wetterwarnungen, Animation, Wettervorhersage
+- Übergänge zwischen den Seiten: Überblenden, Schieben oder Wischen
 - vollständige Schrift mit Groß- und Kleinbuchstaben, Umlauten, ß, €, ° (5×7) sowie eine kleine 3×5-Schrift
 - Helligkeit mit Nachtabsenkung nach Uhrzeit **oder** von Sonnenuntergang bis Sonnenaufgang
+- optionaler Helligkeitssensor (LDR) für automatische Anpassung am Tag
 
 **Lauftexte**
 - bis zu 12 Texte mit Farbe, Hintergrund, Regenbogen, Schrift, Geschwindigkeit, Laufrichtung,
   Wiederholungen, Pause und Anzeigedauer
 - Zeitplan: Wochentage, Uhrzeitfenster, nur an einem Datum, automatisches Ende
 - „Dauerhafte Anzeige“ ersetzt alle anderen Seiten, solange der Zeitplan gilt
-- Platzhalter `{zeit}`, `{datum}`, `{wochentag}`, `{temp}`, `{kw}`, `{name}`, `{tage:2026-12-24}`
+- Platzhalter für Zeit, Datum, Wetter, Sonnenzeiten und Countdowns, z. B. `{zeit}`, `{temp}`, `{tage:12-24}`
+- **Kurznachricht** und **Timer** direkt auf der Übersicht
 - „Auf der Uhr testen“ zeigt einen Text sofort einmal an, ohne ihn zu speichern
 
 **Termine und Kalender**
-- bis zu 40 Termine: Termin, Geburtstag (mit Alter), Müllabfuhr, Countdown, Urlaub, Erinnerung
+- bis zu 120 Termine: Termin, Geburtstag (mit Alter), Müllabfuhr, Countdown, Urlaub, Erinnerung
 - Datum per Datumsauswahl, optionale Uhrzeit, Wiederholung einmalig/jährlich/monatlich/wöchentlich
   mit Intervall (z. B. Müll alle 2 Wochen)
 - automatische Texte: „Noch 30 Tage bis Weihnachten“, „Morgen ist Weihnachten!“, „Heute ist Weihnachten!“
 - pro Termin: anzeigen ab x Tage vorher, Farbe, eigener Lauftext, „nur im Kalender“
 - deutsche Feiertage automatisch, je Bundesland, optional Heiligabend, Silvester, Advent, Nikolaus, Muttertag …
+- **Erinnerung** mit Summer und Lauftext, z. B. am Vorabend um 19:00 an die Mülltonne
+- **Import von Kalenderdateien (.ics)**, z. B. vom Entsorger, inklusive Serienterminen
 - Konfetti-Animation am Geburtstag
 
 **Wetter**
@@ -96,12 +101,15 @@ Die animierte Matrix-Vorschau oben wird mit der Schrift und den Symbolen der Fir
   OpenWeatherMap und WeatherAPI mit eigenem Key
 - Temperatur, gefühlte Temperatur, Tiefst- und Höchstwert, Regenwahrscheinlichkeit, Wind und Böen,
   Luftfeuchtigkeit (je nach Anbieter)
+- Vorhersage für morgen und übermorgen (Open-Meteo und WeatherAPI)
 - 14 Pixelsymbole: Sonne, Mond, leicht/stark bewölkt (Tag/Nacht), Nebel, Regen, Starkregen,
   Schneeregen, Schnee, Gewitter, Wind
 - Wetterwarnungen für Frost, Hitze, Sturm und Gewitter mit einstellbaren Grenzwerten
 
 **Wecker und Hinweise**
 - bis zu 6 Wecker mit Wochentagen, Bezeichnung, Summer, LED-Blinken, Klingeldauer und Schlummern
+- **Lichtwecker**: Die Matrix wird vor der Weckzeit langsam hell
+- einmalige Wecker und „Nicht an Feiertagen“
 - Stopp per Weboberfläche oder kurzem Druck auf die BOOT-Taste
 - stündlicher Hinweis (kurzes Aufleuchten, optional Piepen) mit Zeitfenster
 - aktiver 3-V-Piezo-Summer, Pin und Logikpegel einstellbar, Test-Taste
@@ -117,7 +125,10 @@ Die animierte Matrix-Vorschau oben wird mit der Schrift und den Symbolen der Fir
 - Live-Ansicht der Matrix im Browser, Sofort-Vorschau der Anzeige-Einstellungen
 - passwortgeschützt (PBKDF2-Hash, Login-Sperre), Passwort-Wiederherstellung über einen Code auf der Matrix
 - Weboberfläche fest in der Firmware: nur eine Datei für Installation und Update
-- Firmware-Update über WLAN mit Versionsanzeige und Fortschritt
+- Firmware-Update über WLAN mit Prüfung der Datei; startet eine neue Version nicht richtig, kehrt die Uhr von selbst zur alten zurück
+- **Home Assistant, ioBroker, Node-RED** über MQTT sowie eine einfache HTTP-Schnittstelle ([docs/API.md](docs/API.md))
+- Strombegrenzung für die LEDs (ab Werk 2000 mA)
+- läuft bei WLAN- oder Internetausfall weiter und verbindet sich selbst neu
 - Export und Import aller Einstellungen inklusive Lauftexte, Termine, Wecker und Extras
 - Werksreset per Weboberfläche oder BOOT-Taste (10 s)
 
@@ -182,7 +193,7 @@ userdata  0x3F0000   64 KB  Lauftexte, Termine, Wecker, Extras
 
 ### Weg A: fertiges Komplett-Image (am einfachsten)
 
-Die Datei `pixeluhr-komplett-v1.0.3.bin` enthält Bootloader, Partitionstabelle und Firmware
+Die Datei `pixeluhr-komplett-v1.1.0.bin` enthält Bootloader, Partitionstabelle und Firmware
 (mit Weboberfläche). Sie wird ab Adresse `0x0` geschrieben.
 
 - **Im Browser (Chrome/Edge):** [ESP Tool](https://espressif.github.io/esptool-js/) öffnen, *Connect*,
@@ -192,7 +203,7 @@ Die Datei `pixeluhr-komplett-v1.0.3.bin` enthält Bootloader, Partitionstabelle 
 
   ```bash
   esptool.py --chip esp32 --baud 460800 erase_flash
-  esptool.py --chip esp32 --baud 460800 write_flash 0x0 pixeluhr-komplett-v1.0.3.bin
+  esptool.py --chip esp32 --baud 460800 write_flash 0x0 pixeluhr-komplett-v1.1.0.bin
   ```
 
 ### Weg B: Arduino IDE (2.x)
@@ -248,28 +259,34 @@ Wer möchte, vergibt unter **WLAN & Zugang → Setup-WLAN** ein Passwort für da
 
 | Menü | Inhalt |
 | --- | --- |
-| Übersicht | Uhrzeit, Wetter mit Details, Live-Ansicht der Matrix, anstehende Termine, Wecker stoppen |
+| Übersicht | Uhrzeit, Wetter mit Vorhersage, Nachricht senden, Timer, Anzeige an/aus, Live-Ansicht, anstehende Termine |
 | Anzeige | Layout, Farben, Helligkeit, Nachtmodus, **Seitenablauf** (Reihenfolge und Dauer) |
 | Lauftext | Lauftexte anlegen, Zeitplan, „Auf der Uhr testen“ |
 | Termine | Termine, Geburtstage, Müll, Countdowns, Vorlagen, Vorschau „Demnächst“, Feiertage |
 | Wetter | Standort, Wetterdienst, Modell, Intervall |
 | Wecker | Weckzeiten, Summer-Test, stündlicher Hinweis |
 | Extras | Laufgeschwindigkeit und Farbe der Meldungen, Begrüßung, Sprüche, Nachrichten, Warnungen, Wetterdetails, Animationen |
-| WLAN & Zugang | WLAN, Adresse, Admin-Passwort, Setup-WLAN |
-| Hardware | Matrixgröße, Daten-Pin, Verkabelung, Testmuster, **Summer** |
-| Update | Firmware und Weboberfläche über WLAN aktualisieren |
+| WLAN & Zugang | WLAN, Adresse, Admin-Passwort, Smart Home (MQTT), Setup-WLAN |
+| Hardware | Matrixgröße, Daten-Pin, Verkabelung, Testmuster, Strombegrenzung, Helligkeitssensor, **Summer** |
+| Update | Firmware über WLAN aktualisieren, vorherige Version starten |
 | System | Geräteinfo, Assistent, Sichern/Wiederherstellen, Hilfe, Zurücksetzen |
 
 Anzeige-Einstellungen werden auf der Uhr sofort als Vorschau gezeigt und mit **Speichern** übernommen.
 Lauftexte, Termine, Wecker und Extras haben jeweils einen eigenen Speichern-Knopf.
 
 **Platzhalter in Lauftexten:** `{zeit}` 14:30 · `{datum}` 24.12.2026 · `{wochentag}` Donnerstag ·
-`{temp}` 5°C · `{kw}` 52 · `{name}` Name aus der Begrüßung · `{tage:2026-12-24}` Tage bis zum Datum.
+`{temp}` 5°C · `{gefühlt}` 2°C · `{min}` / `{max}` · `{regen}` 20 % · `{wetter}` Regen · `{kw}` 52 ·
+`{aufgang}` / `{untergang}` · `{name}` Name aus der Begrüßung · `{tage:12-24}` Tage bis zum nächsten 24.12. ·
+`{tage:2027-08-01}` Tage bis zu einem festen Datum.
 **In Terminen zusätzlich:** `{name}`, `{tage}`, `{datum}`, `{zeit}`, `{alter}`.
 
 **Beispiel Weihnachts-Countdown:** Unter *Termine* die Vorlage *Weihnachten* wählen (24.12., jährlich,
 30 Tage vorher). Die Uhr zeigt ab dem 24.11. „Noch 30 Tage bis Weihnachten“ … „Noch 7 Tage bis
 Weihnachten“, am 23.12. „Morgen ist Weihnachten!“ und am 24.12. „Heute ist Weihnachten!“.
+
+**Abfallkalender übernehmen:** Beim Entsorger die Termine als *.ics* bzw. „iCal“ herunterladen. Unter *Termine →
+Kalenderdatei importieren* auswählen, Tonnen ankreuzen, Erinnerung festlegen, *Übernehmen* und dann *Termine speichern*.
+Im nächsten Jahr zuerst *Vergangene löschen*, dann die neue Datei importieren.
 
 ## Updates über WLAN
 
@@ -277,6 +294,10 @@ Weihnachten“, am 23.12. „Morgen ist Weihnachten!“ und am 24.12. „Heute i
    Version aus der Datei und warnt vor älteren Versionen.
 2. *Firmware aktualisieren*. Der Fortschritt wird angezeigt, danach startet die Uhr neu.
    Die Weboberfläche wird dabei automatisch mit aktualisiert.
+
+Die Uhr prüft, ob die Datei wirklich eine PixelUhr-Firmware für diesen ESP32 ist. Läuft eine neue Version keine Minute
+durch, startet die Uhr wieder die alte. In dieser ersten Minute also nicht vom Strom trennen, sonst gilt das ebenfalls
+als Fehlstart. Unter *Update → Vorherige Version* geht es auch von Hand zurück.
 
 Die Firmware wird in den jeweils freien Slot geschrieben und erst nach vollständiger, geprüfter Übertragung
 aktiviert. Bricht ein Update ab, läuft die bisherige Firmware weiter. Einstellungen, Lauftexte, Termine,
@@ -326,6 +347,16 @@ Unter *Termine → Demnächst auf der Uhr* ist zu sehen, was die Uhr gerade anze
 **Nachrichten erscheinen nicht:** Feed-Adresse unter *Extras* prüfen, *Jetzt laden* tippen, Fehlermeldung beachten
 und die Seite *Nachrichten* im Seitenablauf aktivieren.
 
+**Uhr zeigt „--:--“:** Nach einem Stromausfall kennt die Uhr die Zeit erst wieder, wenn sie das Internet erreicht. Ohne
+Internet genügt es, die Weboberfläche zu öffnen: Dann übernimmt sie die Zeit von Handy oder PC. Wecker klingeln erst wieder,
+wenn die Zeit stimmt.
+
+**Helle Bilder werden dunkler:** Die Strombegrenzung greift. Bei einem kräftigeren Netzteil den Wert unter *Hardware →
+Stromversorgung* erhöhen.
+
+**„Zugriff über diese Adresse ist nur mit Admin-Passwort möglich“:** Die Uhr über IP-Adresse oder `pixeluhr.local` öffnen oder ein
+Admin-Passwort setzen.
+
 **Wetter fehlt:** WLAN, Internet, Stadt und gegebenenfalls API-Key prüfen. Fehler stehen auf der Übersicht.
 
 **LEDs dunkel / Farben falsch / Bild gespiegelt:** Helligkeit (0 % = aus), Daten-Pin (Standard GPIO 18),
@@ -345,7 +376,10 @@ src/app_state.h/.cpp      gemeinsame Konfiguration, Version, Laufzeitstatus
 src/config.cpp            Einstellungen laden/speichern (NVS)
 src/features.h/.cpp       Datenmodell und API für Lauftexte, Termine, Wecker, Extras (userdata-NVS)
 src/pages.cpp             Seitenablauf, Lauftext-Player, Info-Seiten, Symbole, Animationen
-src/alarm.cpp             Wecker, Summer, stündlicher Hinweis
+src/alarm.cpp             Wecker, Lichtwecker, Timer, Erinnerungen, Summer, stündlicher Hinweis
+src/schedule_logic.h      Entscheidungen für Wecker, Erinnerungen, Update-Prüfung (portabel, getestet)
+src/mqtt_link.cpp         MQTT und Home-Assistant-Anmeldung
+src/mqtt_lite.h           MQTT-3.1.1-Pakete (portabel, getestet)
 src/news.cpp              RSS/Atom-Schlagzeilen (Netzwerk-Task)
 src/display.cpp           LED-Mapping, Uhr/Datum/Wetter-Seiten, Wettersymbol-Auswahl
 src/text_layout.h         UTF-8, 5×7- und 3×5-Schrift (portabel, getestet)
@@ -356,7 +390,7 @@ src/weather*.h/.cpp       Wetterdienste, Decoder, Symbole
 src/web_api.cpp           HTTP-API, Auslieferung der eingebetteten Weboberfläche
 src/web_assets.h          Weboberfläche als gzip-Daten (erzeugt von tools/embed_web.py, nicht von Hand ändern)
 src/web_updates.cpp       OTA-Upload der Firmware
-data/                     Weboberfläche (app.js, features.js, i18n.js, setup.js, updates.js, index.html, app.css)
+data/                     Weboberfläche (app.js, features.js, ics.js, i18n.js, setup.js, updates.js, index.html, app.css)
 tools/embed_web.py        bettet data/ in die Firmware ein (PlatformIO ruft es über scripts/embed_web_pio.py auf)
 tests/                    native Firmware-Tests, UI-Tests, Mock-Server
 ```

@@ -13,6 +13,8 @@
 #include "../src/calendar_logic.h"
 #include "../src/rss_parse.h"
 #include "../src/text_layout.h"
+#include "../src/schedule_logic.h"
+#include "../src/mqtt_lite.h"
 
 struct TestClock {
   static inline uint32_t time = 0, pauses = 0;
@@ -347,7 +349,141 @@ static void testWeatherDetails() {
   assert(std::isnan(minimal.humidity) && std::isnan(minimal.windSpeed) && minimal.feelsLike == 12);
 }
 
+static void testReminders() {
+  using schedule::alertDue;
+  const int32_t day = cal::daysFromCivil(2026, 12, 23);
+  // Every second Thursday from 2026-12-24, reminder at 19:00 on the evening before.
+  assert(alertDue(2026, 12, 24, cal::REPEAT_WEEKLY, 2, -1, 300, day, 19 * 60));
+  assert(!alertDue(2026, 12, 24, cal::REPEAT_WEEKLY, 2, -1, 300, day, 19 * 60 + 1));
+  assert(!alertDue(2026, 12, 24, cal::REPEAT_WEEKLY, 2, -1, 300, day + 7, 19 * 60));
+  assert(alertDue(2026, 12, 24, cal::REPEAT_WEEKLY, 2, -1, 300, day + 14, 19 * 60));
+  // On the day itself at 08:00.
+  assert(alertDue(2026, 12, 23, cal::REPEAT_NONE, 1, -1, -480, day, 480));
+  assert(!alertDue(2026, 12, 23, cal::REPEAT_NONE, 1, -1, -480, day - 1, 480));
+  // Timed events: at the start, ten minutes and one day before, across midnight.
+  assert(alertDue(2026, 12, 23, cal::REPEAT_NONE, 1, 600, 0, day, 600));
+  assert(alertDue(2026, 12, 23, cal::REPEAT_NONE, 1, 600, 10, day, 590));
+  assert(alertDue(2026, 12, 24, cal::REPEAT_NONE, 1, 600, 1440, day, 600));
+  assert(alertDue(2026, 12, 24, cal::REPEAT_NONE, 1, 5, 10, day, 1435));
+  assert(!alertDue(2026, 12, 23, cal::REPEAT_NONE, 1, 600, schedule::NO_ALERT, day, 600));
+  // A reminder rings exactly once: brute force over two days.
+  for (int alert : {-1439, -480, 0, 1, 300, 1439, 1440, 10080}) {
+    for (int minute : {-1, 0, 5, 600, 1439}) {
+      int count = 0;
+      for (int32_t d = day - 9; d <= day + 3; d++)
+        for (int m = 0; m < 1440; m++) count += alertDue(2026, 12, 23, cal::REPEAT_NONE, 1, minute, alert, d, m);
+      assert(count == 1);
+    }
+  }
+  assert(!schedule::eventOverToday(-1, 1439) && !schedule::eventOverToday(600, 659) && schedule::eventOverToday(600, 660));
+}
+
+static void testAlarmSchedule() {
+  using schedule::minutesUntilAlarm;
+  const int32_t wednesday = cal::daysFromCivil(2026, 12, 23);
+  const uint8_t weekdays = 0x3E;
+  assert(minutesUntilAlarm(420, weekdays, false, "", wednesday, 420) == 0);
+  assert(minutesUntilAlarm(420, weekdays, false, "", wednesday, 400) == 20);
+  assert(minutesUntilAlarm(420, weekdays, false, "", wednesday, 421) == 1439);
+  // Friday is Christmas Day: silent only with the holiday option.
+  assert(minutesUntilAlarm(420, weekdays, true, "", wednesday + 2, 420) == -1);
+  assert(minutesUntilAlarm(420, weekdays, false, "", wednesday + 2, 420) == 0);
+  assert(minutesUntilAlarm(420, weekdays, true, "", wednesday + 1, 420) == 0);  // Christmas Eve is no public holiday
+  assert(minutesUntilAlarm(420, weekdays, true, "", wednesday + 1, 1000) == -1);
+  assert(minutesUntilAlarm(420, weekdays, false, "", wednesday + 3, 420) == -1);  // Saturday
+  assert(minutesUntilAlarm(420, 0, false, "", wednesday + 3, 420) == 0);  // once
+  assert(schedule::isLegalHoliday(cal::daysFromCivil(2027, 1, 6), "BY") && !schedule::isLegalHoliday(cal::daysFromCivil(2027, 1, 6), "BE"));
+
+  assert(schedule::sunriseLevel(1800, 30) == 0 && schedule::sunriseLevel(1799, 30) == 1);
+  assert(schedule::sunriseLevel(900, 30) == 127 && schedule::sunriseLevel(0, 30) == 255 && schedule::sunriseLevel(10, 0) == 0);
+  for (int s = 1799; s > 0; s--) assert(schedule::sunriseLevel(s, 30) <= schedule::sunriseLevel(s - 1, 30));
+
+  assert(schedule::ambientBrightness(200, 200, 3000, 16, 64) == 16 && schedule::ambientBrightness(3000, 200, 3000, 16, 64) == 64);
+  assert(schedule::ambientBrightness(1600, 200, 3000, 16, 64) == 40);
+  assert(schedule::ambientBrightness(4095, 3000, 200, 16, 64) == 16);  // reversed divider
+  assert(schedule::ambientBrightness(0, 500, 500, 16, 64) == 64 && schedule::ambientBrightness(0, 0, 100, 90, 64) == 64);
+}
+
+static void testFirmwareCheck() {
+  using schedule::FirmwareCheck;
+  std::string image(5000, 'x');
+  image[0] = static_cast<char>(0xE9);
+  image[12] = image[13] = 0;
+  auto check = [](const std::string &data, size_t chunk) {
+    FirmwareCheck c;
+    c.reset();
+    for (size_t i = 0; i < data.size(); i += chunk) {
+      c.feed(reinterpret_cast<const uint8_t *>(data.data()) + i, std::min(chunk, data.size() - i));
+    }
+    return c.result();
+  };
+  assert(check(image, 1436) == FirmwareCheck::FOREIGN);
+  image.replace(2990, 32, "PPIXELUHR_FPIXELUHR_FIRMWARE_VER");
+  image.replace(3022, 10, "SION=1.1.0");
+  for (size_t chunk : {1, 7, 16, 1436, 3000, 9000}) assert(check(image, chunk) == FirmwareCheck::OK);
+  image[12] = 9;
+  assert(check(image, 100) == FirmwareCheck::WRONG_CHIP);
+  assert(check(std::string(5000, static_cast<char>(0xFF)), 1000) == FirmwareCheck::FULL_FLASH_IMAGE);
+  assert(check("PK zip archive, not a firmware", 1000) == FirmwareCheck::NOT_AN_IMAGE);
+  assert(check("short", 1000) == FirmwareCheck::NOT_AN_IMAGE);
+}
+
+static void testHostCheck() {
+  for (const char *host : {"192.168.178.20", "192.168.4.1:80", "pixeluhr.local", "PixelUhr.local:80", "pixeluhr", "",
+                           "pixeluhr-A1B2C3.fritz.box", "uhr.lan", "uhr.home.arpa", "pixeluhr.local.", "[fe80::1]"}) {
+    assert(schedule::hostIsLocal(host));
+  }
+  for (const char *host : {"evil.example", "pixeluhr.local.evil.example", "local.com:80", "192.168.1.1.nip.io", "fritz.box.evil.de"}) {
+    assert(!schedule::hostIsLocal(host));
+  }
+}
+
+static void testMqttPackets() {
+  const mqtt::Bytes connect = mqtt::connectPacket("clock", "user", "pw", "clock/status", "offline", 120);
+  const uint8_t expected[] = {0x10, 50, 0, 4, 'M', 'Q', 'T', 'T', 4, 0xE6, 0, 120, 0, 5, 'c', 'l', 'o', 'c', 'k'};
+  assert(memcmp(connect.data(), expected, sizeof(expected)) == 0 && connect.size() == 52);
+  assert(mqtt::connectPacket("c", "", "ignored", "", "", 60)[9] == 0x02);
+  assert((mqtt::pingPacket() == mqtt::Bytes{0xC0, 0}));
+
+  // Long payloads need a two-byte length; the parser reads its own packets.
+  const std::string text(300, 'a');
+  mqtt::Parser parser(1024);
+  int packets = 0;
+  std::string topic, payload;
+  for (uint8_t byte : mqtt::publishPacket("clock/notify", text, false)) packets += parser.feed(byte);
+  assert(packets == 1 && parser.message(topic, payload) && topic == "clock/notify" && payload == text);
+  // QoS 1 messages carry a packet id.
+  for (uint8_t byte : std::initializer_list<uint8_t>{0x32, 7, 0, 1, 't', 0, 9, 'h', 'i'}) packets += parser.feed(byte);
+  assert(packets == 2 && parser.message(topic, payload) && topic == "t" && payload == "hi");
+  // Oversized packets are skipped and the stream stays in step.
+  for (uint8_t byte : mqtt::publishPacket("t", std::string(5000, 'b'), false)) assert(!parser.feed(byte));
+  for (uint8_t byte : {0x20, 2, 0, 5}) packets += parser.feed(byte);
+  assert(packets == 3 && parser.connectResult() == 5);
+  // Broken topic length and endless length bytes must not read out of bounds.
+  for (uint8_t byte : std::initializer_list<uint8_t>{0x30, 3, 0xFF, 0xFF, 'x'}) packets += parser.feed(byte);
+  assert(packets == 4 && !parser.message(topic, payload));
+  for (uint8_t byte : {0x30, 0xFF, 0xFF, 0xFF, 0xFF, 0x01}) parser.feed(byte);
+  assert(parser.error());
+}
+
+static void testForecast() {
+  auto meteo = parse(R"({"current":{"temperature_2m":3},"daily":{"temperature_2m_min":[0,-2,1],"temperature_2m_max":[4,2.5,6],"weather_code":[3,71,61],"precipitation_probability_max":[10,80,null]}})", 0);
+  assert(meteo.temperatureMin == 0 && meteo.forecast[0].temperatureMin == -2 && meteo.forecast[0].temperatureMax == 2.5f);
+  assert(meteo.forecast[0].weatherCode == 71 && meteo.forecast[0].precipProbability == 80);
+  assert(meteo.forecast[1].weatherCode == 61 && std::isnan(meteo.forecast[1].precipProbability));
+  auto api = parse(R"({"current":{"temp_c":5},"forecast":{"forecastday":[{"day":{"maxtemp_c":6}},{"day":{"mintemp_c":1,"maxtemp_c":7,"condition":{"code":1000},"daily_chance_of_rain":5,"daily_chance_of_snow":40}}]}})", 4);
+  assert(api.forecast[0].temperatureMax == 7 && api.forecast[0].weatherCode == 0 && api.forecast[0].precipProbability == 40);
+  assert(std::isnan(api.forecast[1].temperatureMax) && api.forecast[1].weatherCode == -1);
+  assert(std::isnan(parse(R"({"weather":{"temperature":1}})", 2).forecast[0].temperatureMax));
+}
+
 int main() {
+  testReminders();
+  testAlarmSchedule();
+  testFirmwareCheck();
+  testHostCheck();
+  testMqttPackets();
+  testForecast();
   testEmptyAdminPassword();
   testPageSequence();
   testCalendar();
@@ -406,5 +542,5 @@ int main() {
   assert(normalizeWeatherApiCode(1000) == 0);
   assert(normalizeWeatherApiCode(1168) == 57);
   assert(normalizeWeatherApiCode(1258) == 85);
-  std::cout << "Firmware regression tests passed (page sequence, calendar, holidays, sun/moon, text layout, RSS, weather details, cooperative network reads, deadlines, scheduling, rollover, five providers, missing/null data, condition mapping, Basic auth parsing, login throttling).\n";
+  std::cout << "Firmware regression tests passed (page sequence, calendar, holidays, sun/moon, text layout, RSS, weather details, cooperative network reads, deadlines, scheduling, rollover, five providers, missing/null data, condition mapping, Basic auth parsing, login throttling, reminders, alarm schedule, sunrise and ambient light, firmware upload check, host check, MQTT packets, forecast).\n";
 }

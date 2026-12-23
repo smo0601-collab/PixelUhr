@@ -43,6 +43,16 @@ class Player {
     start(now);
   }
   void clear() { list_.clear(); index_ = 0; }
+  // Queues another message behind the running ones.
+  void append(Message &&message, uint32_t now) {
+    if (done()) {
+      std::vector<Message> single;
+      single.push_back(std::move(message));
+      load(std::move(single), now);
+    } else if (list_.size() - index_ < 8) {
+      list_.push_back(std::move(message));
+    }
+  }
   bool empty() const { return list_.empty(); }
   bool done() const { return index_ >= list_.size(); }
   bool animating() const { return frameInterval() < 1000; }
@@ -137,6 +147,8 @@ Player pagePlayer;
 Player permanentPlayer;
 Player previewPlayer;
 uint32_t previewUntil = 0;
+bool previewWakes = false;
+uint32_t transitionToken = 0;
 int activeType = -1;
 size_t entryIndex = 0;
 uint32_t entryStarted = 0;
@@ -210,6 +222,7 @@ void drawMessageIcon(uint8_t icon, int x, int y, uint32_t color) {
   if (icon == ICON_MOON) return drawMoon(x, y);
   if (icon == ICON_WIFI) return drawWifiBars(x, y);
   if (icon == ICON_WEATHER) return drawWeatherIcon(x, y);
+  if (icon >= ICON_FORECAST) return drawForecastIcon(x, y, icon - ICON_FORECAST);
   if (icon >= sizeof(ICON_ART) / sizeof(ICON_ART[0])) return;
   const IconArt &art = ICON_ART[icon];
   const CRGB main = packedColor(color ? color : art.main);
@@ -247,7 +260,7 @@ int drawTextClipped(const char *text, int x, int y, uint8_t font, CRGB color, in
 
 int32_t localToday(int *wday, int *minuteOfDay) {
   struct tm t;
-  if (!getLocalTime(&t, 10)) return cal::NO_DAY;
+  if (!clockTime(&t)) return cal::NO_DAY;
   if (wday) *wday = t.tm_wday;
   if (minuteOfDay) *minuteOfDay = t.tm_hour * 60 + t.tm_min;
   return cal::daysFromCivil(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
@@ -285,7 +298,10 @@ bool sunTimesToday(int16_t &riseMinute, int16_t &setMinute) {
   static int16_t rise = -1, set = -1;
   const int32_t today = localToday();
   if (today == cal::NO_DAY) return false;
-  if (today != cachedDay || cachedLat != config.latitude || cachedLon != config.longitude) {
+  static String cachedZone;
+  if (today != cachedDay || cachedLat != config.latitude || cachedLon != config.longitude ||
+      cachedZone != config.timezone) {
+    cachedZone = config.timezone;
     cachedDay = today;
     cachedLat = config.latitude;
     cachedLon = config.longitude;
@@ -310,7 +326,7 @@ bool sunTimesToday(int16_t &riseMinute, int16_t &setMinute) {
 String expandPlaceholders(const String &input) {
   if (input.indexOf('{') < 0) return input;
   struct tm t;
-  const bool haveTime = getLocalTime(&t, 10);
+  const bool haveTime = clockTime(&t);
   const int32_t today = haveTime ? cal::daysFromCivil(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday) : cal::NO_DAY;
   static const char *weekdaysDe[] = {"Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"};
   static const char *weekdaysEn[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
@@ -330,10 +346,24 @@ String expandPlaceholders(const String &input) {
     else if (key == "temp") value = temperatureText(weather.temperature);
     else if (key == "kw" || key == "week") value = haveTime ? String(cal::isoWeek(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday)) : "";
     else if (key == "name") value = extras.greetingName;
+    else if (key == "gefuehlt" || key == "gefühlt" || key == "feels") value = temperatureText(weather.feelsLike);
+    else if (key == "min") value = temperatureText(weather.temperatureMin);
+    else if (key == "max") value = temperatureText(weather.temperatureMax);
+    else if (key == "regen" || key == "rain") value = isnan(weather.precipProbability) ? String("--") : String(static_cast<int>(round(weather.precipProbability))) + " %";
+    else if (key == "wetter" || key == "weather") value = weather.weatherCode >= 0 ? weatherDescription(weather.weatherCode, english()) : String("");
+    else if (key == "aufgang" || key == "sunrise" || key == "untergang" || key == "sunset") {
+      int16_t rise, set;
+      if (sunTimesToday(rise, set)) value = formatClock(key == "aufgang" || key == "sunrise" ? rise : set);
+    }
     else if (key.startsWith("tage:") || key.startsWith("days:")) {
       int y, m, d;
       if (sscanf(key.c_str() + 5, "%d-%d-%d", &y, &m, &d) == 3 && today != cal::NO_DAY) {
         value = String(max<int32_t>(0, cal::daysFromCivil(y, m, d) - today));
+      } else if (sscanf(key.c_str() + 5, "%d-%d", &m, &d) == 2 && m >= 1 && m <= 12 && d >= 1 && d <= 31 &&
+                 today != cal::NO_DAY) {
+        // Without a year: the next time this date comes round.
+        const int32_t next = cal::nextOccurrence(2000, m, d, cal::REPEAT_YEARLY, 1, today);
+        if (next != cal::NO_DAY) value = String(next - today);
       }
     } else known = false;
     if (known) out += value;
@@ -459,7 +489,7 @@ static String eventMessage(const CalendarEvent &e, int32_t occurrence, int32_t d
   return text;
 }
 
-static uint8_t eventIcon(uint8_t type) {
+uint8_t eventIcon(uint8_t type) {
   switch (type) {
     case EVENT_BIRTHDAY: return ICON_CAKE;
     case EVENT_WASTE: return ICON_TRASH;
@@ -470,13 +500,22 @@ static uint8_t eventIcon(uint8_t type) {
   }
 }
 
+// Text of a reminder: what the calendar page shows, without the lead-time limit.
+String reminderText(const CalendarEvent &event, int32_t today, int minuteOfDay) {
+  int32_t from = today;
+  if (schedule::eventOverToday(event.minute, minuteOfDay)) ++from;
+  const int32_t occurrence = cal::nextOccurrence(event.year, event.month, event.day, event.repeat, event.interval, from);
+  return occurrence == cal::NO_DAY ? event.name : eventMessage(event, occurrence, occurrence - today);
+}
+
 static void collectUpcoming(std::vector<Upcoming> &out, bool onlyShown, int32_t horizon) {
   int wday, minute;
   const int32_t today = localToday(&wday, &minute);
   if (today == cal::NO_DAY) return;
   for (const CalendarEvent &e : calendarEvents) {
     if (!e.enabled || (onlyShown && !e.show)) continue;
-    const int32_t occurrence = cal::nextOccurrence(e.year, e.month, e.day, e.repeat, e.interval, today);
+    const int32_t occurrence = cal::nextOccurrence(e.year, e.month, e.day, e.repeat, e.interval,
+                                                   today + (schedule::eventOverToday(e.minute, minute) ? 1 : 0));
     if (occurrence == cal::NO_DAY) continue;
     const int32_t daysUntil = occurrence - today;
     if (daysUntil > (onlyShown ? static_cast<int32_t>(e.leadDays) : horizon)) continue;
@@ -584,7 +623,7 @@ static String quoteOfTheDay() {
 
 static String greetingText() {
   struct tm t;
-  if (!getLocalTime(&t, 10)) return english() ? "Hello!" : "Hallo!";
+  if (!clockTime(&t)) return english() ? "Hello!" : "Hallo!";
   const int h = t.tm_hour;
   const bool en = english();
   String text = h >= 5 && h < 11 ? (en ? "Good morning" : "Guten Morgen")
@@ -678,7 +717,7 @@ static bool buildPlaylist(uint8_t type, std::vector<Message> &out) {
       break;
     case PAGE_WEEK: {
       struct tm t;
-      if (getLocalTime(&t, 10)) {
+      if (clockTime(&t)) {
         Message m = infoMessage((en ? "CW " : "KW ") + String(cal::isoWeek(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday)),
                                 ICON_CALENDAR);
         m.font = textlayout::FONT_SMALL;  // fits next to the icon without scrolling
@@ -700,6 +739,25 @@ static bool buildPlaylist(uint8_t type, std::vector<Message> &out) {
       }
       break;
     }
+    case PAGE_FORECAST:
+      for (uint8_t i = 0; i < 2; i++) {
+        const DayForecast &day = weather.forecast[i];
+        if (isnan(day.temperatureMax) || !weather.lastFetch) continue;
+        int wday = 0;
+        if (localToday(&wday) == cal::NO_DAY) break;
+        static const char *namesDe[] = {"Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"};
+        static const char *namesEn[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+        String text = i == 0 ? String(en ? "Tomorrow" : "Morgen") : String((en ? namesEn : namesDe)[(wday + 2) % 7]);
+        text += ": ";
+        if (day.weatherCode >= 0) text += weatherDescription(day.weatherCode, en) + ", ";
+        text += String(static_cast<int>(round(displayTemperature(day.temperatureMin)))) + (en ? " to " : " bis ") +
+                temperatureText(day.temperatureMax);
+        if (!isnan(day.precipProbability) && day.precipProbability >= 20) {
+          text += (en ? ", rain " : ", Regen ") + String(static_cast<int>(round(day.precipProbability))) + " %";
+        }
+        out.push_back(infoMessage(text, ICON_FORECAST + i));
+      }
+      break;
     case PAGE_MOON: {
       const double age = cal::moonAge(static_cast<double>(time(nullptr)));
       const uint8_t phase = cal::moonPhaseIndex(age);
@@ -815,6 +873,7 @@ static bool enterEntry(size_t index, uint32_t now) {
   entryStarted = now;
   activeType = entry.type;
   currentPage = entry.type;
+  ++transitionToken;
   if (!isClassic(entry.type)) pagePlayer.load(std::move(list), now);
   return true;
 }
@@ -882,11 +941,38 @@ void pagesPreviewText(const ScrollText &text) {
   list.push_back(m);
   previewPlayer.load(std::move(list), millis());
   previewUntil = millis() + 30000;
+  previewWakes = false;
+  ++transitionToken;
   lastRender = 0;
 }
 
+void pagesNotify(const Notification &note) {
+  Message m = infoMessage(expandPlaceholders(note.text), note.icon);
+  if (note.color) m.color = note.color;
+  if (note.speed) m.speed = note.speed;
+  m.repeats = note.repeats;
+  m.rainbow = note.rainbow;
+  m.staticMs = 5000UL * note.repeats;
+  m.maxMs = 120000;
+  const uint32_t now = millis();
+  if (previewPlayer.done()) {
+    previewWakes = false;
+    ++transitionToken;
+  }
+  previewWakes = previewWakes || note.wake;
+  previewPlayer.append(std::move(m), now);
+  previewUntil = now + 300000;
+  if (note.sound) buzzerNotify();
+  lastRender = 0;
+}
+
+bool notificationWakes() { return previewWakes && !previewPlayer.done(); }
+
+uint32_t pagesTransitionToken() { return transitionToken; }
+
 uint32_t pagesFrameInterval() {
   if (!previewPlayer.done()) return previewPlayer.frameInterval();
+  if (timerRunning()) return 200;
   if (permanentActive) return permanentPlayer.frameInterval();
   if (activeType == PAGE_ANIMATION) return ANIMATION_FRAME_MS;
   if (activeType >= 0 && !isClassic(activeType)) return pagePlayer.frameInterval();
@@ -895,10 +981,34 @@ uint32_t pagesFrameInterval() {
 
 bool pagesAnimating() {
   if (!previewPlayer.done()) return previewPlayer.animating();
+  if (timerRunning()) return false;
   if (permanentActive) return permanentPlayer.animating();
   if (activeType == PAGE_ANIMATION) return true;
   if (activeType >= 0 && !isClassic(activeType)) return pagePlayer.animating();
   return false;
+}
+
+// Running timer: hourglass, remaining time and a bar in the bottom row.
+static void drawTimer(uint32_t now) {
+  static uint32_t total = 0;
+  static uint32_t previous = 0;
+  const uint32_t left = timerRemainingSeconds();
+  if (left > previous) total = left;
+  previous = left;
+  drawMessageIcon(ICON_HOURGLASS, 0, (config.height - 8) / 2, 0);
+  char buffer[16];
+  if (left >= 3600) snprintf(buffer, sizeof(buffer), "%lu:%02lu:%02lu", static_cast<unsigned long>(left / 3600),
+                             static_cast<unsigned long>(left / 60 % 60), static_cast<unsigned long>(left % 60));
+  else snprintf(buffer, sizeof(buffer), "%02lu:%02lu", static_cast<unsigned long>(left / 60), static_cast<unsigned long>(left % 60));
+  const int areaLeft = MESSAGE_ICON_W + 1;
+  const int area = config.width - areaLeft;
+  const bool urgent = left <= 10 && (now / 250) % 2;
+  const CRGB color = urgent ? CRGB(255, 60, 20) : packedColor(config.colorText);
+  const int width = textPixelWidth(buffer, textlayout::FONT_SMALL);
+  drawTextClipped(buffer, areaLeft + (area - width) / 2, textTopY(textlayout::FONT_SMALL), textlayout::FONT_SMALL, color,
+                  areaLeft, config.width, false);
+  const int bar = total ? static_cast<int>(static_cast<uint64_t>(area) * left / total) : 0;
+  for (int x = 0; x < area; x++) px(areaLeft + x, config.height - 1, x < bar ? packedColor(config.colorPoint) : CRGB(18, 18, 18));
 }
 
 bool pagesDraw(uint32_t now) {
@@ -909,8 +1019,14 @@ bool pagesDraw(uint32_t now) {
       if (!previewPlayer.done()) return previewPlayer.animating();
     }
     previewPlayer.clear();
+    previewWakes = false;
+    ++transitionToken;
     entryStarted = now;  // the interrupted page starts over
     if (!isClassic(pagesCurrentType())) activeType = -1;
+  }
+  if (timerRunning()) {
+    drawTimer(now);
+    return false;
   }
   if (updatePermanent(now)) {
     permanentPlayer.draw(now);
@@ -921,6 +1037,7 @@ bool pagesDraw(uint32_t now) {
     if (activeType != type) {
       activeType = type;
       currentPage = type;
+      ++transitionToken;
       entryStarted = now;
       pagePlayer.clear();
     }

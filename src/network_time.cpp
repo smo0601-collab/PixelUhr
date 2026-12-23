@@ -156,6 +156,43 @@ void serviceSetupAp() {
   }
 }
 
+// Watches the connection after startup. The driver's own reconnect gives up in
+// some situations (router restart, changed channel), and a clock that lost its
+// network for good must stay reachable through the setup network.
+void serviceWifi() {
+  static uint32_t lostSince = 0;
+  static uint32_t lastTry = 0;
+  static uint32_t lastCheck = 0;
+  const uint32_t now = millis();
+  if (now - lastCheck < 1000) return;
+  lastCheck = now;
+  if (setupMode || pendingRestart || WiFi.status() == WL_CONNECTED) {
+    lostSince = 0;
+    return;
+  }
+  if (!lostSince) {
+    lostSince = lastTry = now ? now : 1;
+    return;
+  }
+  if (now - lostSince >= WIFI_LOST_SETUP_MS) {
+    lostSince = 0;
+    Serial.println("Wi-Fi lost for 10 minutes, opening the setup network");
+    startSetupAp();
+    return;
+  }
+  if (now - lastTry < WIFI_RECONNECT_MS) return;
+  lastTry = now;
+  Serial.println("Wi-Fi lost, reconnecting");
+  String ssid, password;
+  {
+    StateLock lock;
+    ssid = config.ssid;
+    password = config.password;
+  }
+  WiFi.disconnect(false, false);
+  WiFi.begin(ssid.c_str(), password.c_str());
+}
+
 void applyWifiPowerSave() {
   WiFi.setSleep(config.wifiPowerSave);
 }
@@ -168,12 +205,39 @@ void startMdns() {
 
 static std::atomic<uint32_t> ntpSyncedAt{0};
 
+// Survives a software restart together with the RTC time, but not a power cut.
+constexpr uint32_t CLOCK_MAGIC = 0x50584C55;
+RTC_NOINIT_ATTR static uint32_t clockMagic;
+static std::atomic<bool> clockSet{false};
+
+static void markClockSet() {
+  clockMagic = CLOCK_MAGIC;
+  clockSet.store(true);
+}
+
+bool clockIsSet() { return clockSet.load(); }
+
+bool clockTime(struct tm *out) {
+  if (!clockIsSet()) return false;
+  const time_t now = time(nullptr);
+  localtime_r(&now, out);
+  return true;
+}
+
+// Lets a clock without internet access run on the time of the phone or PC.
+void setClockFromBrowser(int64_t epochSeconds) {
+  timeval tv = {static_cast<time_t>(epochSeconds), 0};
+  settimeofday(&tv, nullptr);
+  markClockSet();
+}
+
 void syncTime() {
   StateLock lock;
   if (WiFi.status() != WL_CONNECTED) return;
   lastNtpAttempt = millis();
   sntp_set_time_sync_notification_cb([](struct timeval *) {
     ntpSyncedAt.store(millis());
+    markClockSet();
   });
   sntp_set_sync_interval(NTP_INTERVAL_MS);
   configTzTime(config.timezone.c_str(), "pool.ntp.org", "time.nist.gov");
@@ -197,6 +261,11 @@ uint8_t buildMonth(const char *month) {
 void seedTimeFromBuild() {
   setenv("TZ", config.timezone.c_str(), 1);
   tzset();
+  if (timeIsReasonable() && clockMagic == CLOCK_MAGIC) {
+    clockSet.store(true);
+    return;
+  }
+  clockMagic = 0;
   if (timeIsReasonable()) return;
 
   char monthText[4] = {};

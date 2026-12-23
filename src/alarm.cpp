@@ -1,6 +1,8 @@
 #include "app_state.h"
 #include "display_internal.h"
 #include "features.h"
+#include "runtime_policy.h"
+#include "schedule_logic.h"
 #include "text_layout.h"
 
 // Alarms with LED signal and an active piezo buzzer, plus the hourly chime.
@@ -12,19 +14,20 @@ enum BuzzerPattern : uint8_t { BUZZ_NONE, BUZZ_ALARM, BUZZ_CHIME, BUZZ_TEST };
 
 struct Ring {
   bool active = false;
-  uint8_t index = 0;
   uint32_t startedMs = 0;
-  uint32_t durationMs = 0;
-  bool buzzer = true;
-  bool flash = true;
-  String label;
+  // Copy of the alarm, so editing or deleting it does not affect the ringing.
+  AlarmEntry alarm;
 };
 
 Ring ring;
 bool snoozePending = false;
-uint8_t snoozeIndex = 0;
 uint32_t snoozeAt = 0;
 int32_t lastTriggerKey = -1;
+
+// Kitchen timer
+bool timerActive = false;
+uint32_t timerEndsAt = 0;
+String timerLabel;
 int lastChimeHour = -1;
 uint32_t chimeUntil = 0;
 uint32_t lastCheck = 0;
@@ -76,20 +79,32 @@ bool patternLevel(BuzzerPattern p, uint32_t elapsed, bool &finished) {
   }
 }
 
-void startRing(uint8_t index, uint32_t now) {
-  if (index >= alarms.size()) return;
-  const AlarmEntry &alarm = alarms[index];
+void startRing(const AlarmEntry &alarm, uint32_t now) {
   ring.active = true;
-  ring.index = index;
+  ring.alarm = alarm;
   ring.startedMs = now;
-  ring.durationMs = alarm.durationMinutes * 60000UL;
-  ring.buzzer = alarm.buzzer;
-  ring.flash = alarm.flash;
-  ring.label = alarm.label;
   snoozePending = false;
-  if (ring.buzzer) startPattern(BUZZ_ALARM, now);
+  if (alarm.buzzer) startPattern(BUZZ_ALARM, now);
   lastRender = 0;
-  Serial.printf("Alarm %u ringing\n", index + 1);
+  Serial.println("Alarm ringing");
+}
+
+// Reminders the user attached to calendar events.
+void serviceReminders(int32_t today, int minuteOfDay, uint32_t now) {
+  bool any = false;
+  for (const CalendarEvent &event : calendarEvents) {
+    if (!event.enabled || !schedule::alertDue(event.year, event.month, event.day, event.repeat, event.interval,
+                                              event.minute, event.alert, today, minuteOfDay)) continue;
+    Notification note;
+    note.text = reminderText(event, today, minuteOfDay);
+    note.icon = eventIcon(event.type);
+    note.color = event.color;
+    note.repeats = 3;
+    note.wake = true;
+    pagesNotify(note);
+    any = true;
+  }
+  if (any) startPattern(BUZZ_TEST, now);
 }
 
 }  // namespace
@@ -121,11 +136,9 @@ bool alarmStop() {
 
 bool alarmSnooze() {
   if (!ring.active) return false;
-  const uint8_t index = ring.index;
-  const uint8_t minutes = index < alarms.size() ? alarms[index].snoozeMinutes : 9;
+  const uint8_t minutes = ring.alarm.snoozeMinutes;
   alarmStop();
   snoozePending = true;
-  snoozeIndex = index;
   snoozeAt = millis() + minutes * 60000UL;
   return true;
 }
@@ -135,6 +148,27 @@ bool buttonStopsAlarm() {
   alarmStop();
   return true;
 }
+
+// ---- Timer ---------------------------------------------------------------------
+
+void timerStart(uint32_t seconds, const String &label) {
+  timerActive = seconds > 0;
+  timerEndsAt = millis() + seconds * 1000UL;
+  timerLabel = label;
+  lastRender = 0;
+}
+
+bool timerRunning() { return timerActive; }
+
+uint32_t timerRemainingSeconds() {
+  if (!timerActive) return 0;
+  const int32_t left = static_cast<int32_t>(timerEndsAt - millis());
+  return left > 0 ? (static_cast<uint32_t>(left) + 999) / 1000 : 0;
+}
+
+const String &timerName() { return timerLabel; }
+
+void buzzerNotify() { startPattern(BUZZ_CHIME, millis()); }
 
 void buzzerTest() {
   if (!buzzerPinActive) setupBuzzer();
@@ -156,25 +190,41 @@ void serviceAlarms(uint32_t now) {
   if (now - lastCheck < 250) return;
   lastCheck = now;
 
-  if (ring.active && now - ring.startedMs >= ring.durationMs) alarmStop();
-  if (snoozePending && static_cast<int32_t>(now - snoozeAt) >= 0) startRing(snoozeIndex, now);
+  if (ring.active && now - ring.startedMs >= ring.alarm.durationMinutes * 60000UL) alarmStop();
+  if (snoozePending && deadlineReached(now, snoozeAt)) startRing(AlarmEntry(ring.alarm), now);
+  if (timerActive && deadlineReached(now, timerEndsAt)) {
+    timerActive = false;
+    AlarmEntry done;
+    done.label = timerLabel.isEmpty() ? String("Timer") : timerLabel;
+    done.durationMinutes = 2;
+    done.snoozeMinutes = 1;
+    startRing(done, now);
+  }
   if (chimeUntil && static_cast<int32_t>(now - chimeUntil) >= 0) {
     chimeUntil = 0;
     lastRender = 0;
   }
 
   struct tm t;
-  if (!timeIsReasonable() || !getLocalTime(&t, 0)) return;
+  if (!clockTime(&t)) return;
   const int32_t key = static_cast<int32_t>(t.tm_yday) * 1440 + t.tm_hour * 60 + t.tm_min;
   if (key != lastTriggerKey) {
     lastTriggerKey = key;
-    for (uint8_t i = 0; i < alarms.size(); i++) {
-      const AlarmEntry &alarm = alarms[i];
-      if (alarm.enabled && (alarm.days & (1 << t.tm_wday)) && alarm.hour == t.tm_hour && alarm.minute == t.tm_min) {
-        startRing(i, now);
-        break;
+    const int32_t today = cal::daysFromCivil(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+    const int minute = t.tm_hour * 60 + t.tm_min;
+    bool onceDone = false;
+    for (AlarmEntry &alarm : alarms) {
+      if (!alarm.enabled || schedule::minutesUntilAlarm(alarm.hour * 60 + alarm.minute, alarm.days, alarm.skipHolidays,
+                                                        extras.holidayRegion.c_str(), today, minute) != 0) continue;
+      startRing(alarm, now);
+      if (!alarm.days) {
+        alarm.enabled = false;
+        onceDone = true;
       }
+      break;
     }
+    if (onceDone) storeAlarms();
+    serviceReminders(today, minute, now);
   }
   if (extras.hourlyChime && t.tm_min == 0 && t.tm_hour != lastChimeHour) {
     lastChimeHour = t.tm_hour;
@@ -191,9 +241,26 @@ void serviceAlarms(uint32_t now) {
   }
 }
 
+// Sunrise light: the matrix brightens from deep red to warm white during the
+// minutes before an alarm. Returns 0 while no such alarm is near.
+uint8_t sunriseLightLevel() {
+  struct tm t;
+  if (ring.active || !clockTime(&t)) return 0;
+  const int32_t today = cal::daysFromCivil(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+  uint8_t level = 0;
+  for (const AlarmEntry &alarm : alarms) {
+    if (!alarm.enabled || !alarm.sunriseMinutes) continue;
+    const int minutes = schedule::minutesUntilAlarm(alarm.hour * 60 + alarm.minute, alarm.days, alarm.skipHolidays,
+                                                    extras.holidayRegion.c_str(), today, t.tm_hour * 60 + t.tm_min);
+    if (minutes <= 0) continue;
+    level = max(level, schedule::sunriseLevel(minutes * 60 - t.tm_sec, alarm.sunriseMinutes));
+  }
+  return level;
+}
+
 void drawAlarm(uint32_t now) {
   const bool phase = (now / 300) % 2;
-  if (ring.flash) {
+  if (ring.alarm.flash) {
     const CRGB bg = phase ? CRGB(90, 20, 0) : CRGB(10, 2, 0);
     for (int y = 0; y < config.height; y++)
       for (int x = 0; x < config.width; x++) px(x, y, bg);
@@ -202,19 +269,19 @@ void drawAlarm(uint32_t now) {
   drawMessageIcon(ICON_BELL, 0 + wobble, (config.height - 8) / 2, 0);
   struct tm t;
   String text;
-  if (getLocalTime(&t, 0)) {
+  if (clockTime(&t)) {
     char buffer[12];
     snprintf(buffer, sizeof(buffer), "%02d:%02d", t.tm_hour, t.tm_min);
     text = buffer;
   }
   const int left = MESSAGE_ICON_W + 1;
-  const bool showLabel = !ring.label.isEmpty() && ((now - ring.startedMs) / 3000) % 2 == 1;
+  const bool showLabel = !ring.alarm.label.isEmpty() && ((now - ring.startedMs) / 3000) % 2 == 1;
   if (showLabel) {
-    const int width = textPixelWidth(ring.label.c_str(), textlayout::FONT_LARGE);
+    const int width = textPixelWidth(ring.alarm.label.c_str(), textlayout::FONT_LARGE);
     const int area = config.width - left;
     int x = left + (area - width) / 2;
     if (width > area) x = left + area - static_cast<int>(((now - ring.startedMs) % 3000) * (area + width) / 3000);
-    drawTextClipped(ring.label.c_str(), x, textTopY(textlayout::FONT_LARGE), textlayout::FONT_LARGE,
+    drawTextClipped(ring.alarm.label.c_str(), x, textTopY(textlayout::FONT_LARGE), textlayout::FONT_LARGE,
                     CRGB(255, 220, 120), left, config.width, false);
   } else {
     const int width = textPixelWidth(text.c_str(), textlayout::FONT_SMALL);

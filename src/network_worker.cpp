@@ -1,6 +1,7 @@
 #include <WiFi.h>
 #include "app_state.h"
 #include "features.h"
+#include "mqtt_link.h"
 #include "runtime_policy.h"
 
 static TaskHandle_t networkWorkerHandle = nullptr;
@@ -44,6 +45,7 @@ static void networkWorker(void *) {
     }
     if (weatherDue) fetchWeather();
     if (newsDue) fetchNews();
+    mqttService();
     vTaskDelay(pdMS_TO_TICKS(100));
   }
 }

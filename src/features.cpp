@@ -5,6 +5,7 @@
 
 #include "app_state.h"
 #include "features.h"
+#include "mqtt_link.h"
 
 // Storage and web API for the PixelUhr features. All lists are stored as JSON
 // blobs in the "userdata" NVS partition and only written on an explicit save.
@@ -22,7 +23,7 @@ uint32_t newsRevision = 0;
 
 const char *const PAGE_KEYS[PAGE_TYPE_COUNT] = {
   "clock", "date", "weather", "weatherinfo", "texts", "events", "week", "sun",
-  "moon", "quote", "news", "greeting", "wifi", "warning", "animation"
+  "moon", "quote", "news", "greeting", "wifi", "warning", "animation", "forecast"
 };
 
 static const char *const HOLIDAY_REGIONS[] = {
@@ -172,21 +173,24 @@ static bool textFromJson(JsonObjectConst o, ScrollText &t) {
   return true;
 }
 
+// Default values are left out: with up to 120 events that saves most of the
+// flash, memory and transfer size. eventFromJson() and the web page fill them in.
 static void eventToJson(const CalendarEvent &e, JsonObject o) {
-  o["enabled"] = e.enabled;
-  o["show"] = e.show;
+  if (!e.enabled) o["enabled"] = false;
+  if (!e.show) o["show"] = false;
   o["name"] = e.name;
-  o["description"] = e.description;
-  o["text"] = e.text;
+  if (!e.description.isEmpty()) o["description"] = e.description;
+  if (!e.text.isEmpty()) o["text"] = e.text;
   char date[16];
   snprintf(date, sizeof(date), "%04d-%02d-%02d", e.year, e.month, e.day);
   o["date"] = date;
-  o["time"] = formatMinute(e.minute);
-  o["type"] = e.type;
-  o["repeat"] = e.repeat;
-  o["interval"] = e.interval;
-  o["lead"] = e.leadDays;
-  o["color"] = colorToHex(e.color);
+  if (e.minute >= 0) o["time"] = formatMinute(e.minute);
+  if (e.type) o["type"] = e.type;
+  if (e.repeat) o["repeat"] = e.repeat;
+  if (e.interval != 1) o["interval"] = e.interval;
+  if (e.leadDays != 7) o["lead"] = e.leadDays;
+  if (e.color != 0x50B4FF) o["color"] = colorToHex(e.color);
+  if (e.alert != schedule::NO_ALERT) o["alert"] = e.alert;
 }
 
 static bool eventFromJson(JsonObjectConst o, CalendarEvent &e) {
@@ -206,6 +210,9 @@ static bool eventFromJson(JsonObjectConst o, CalendarEvent &e) {
   e.interval = constrain(o["interval"] | 1, 1, 12);
   e.leadDays = constrain(o["lead"] | 7, 0, 366);
   e.color = jsonColor(o["color"], 0x50B4FF);
+  e.alert = o["alert"].is<int>() ? constrain(o["alert"].as<int>(), static_cast<int>(schedule::MIN_ALERT),
+                                             static_cast<int>(schedule::MAX_ALERT))
+                                 : static_cast<int>(schedule::NO_ALERT);
   return true;
 }
 
@@ -218,6 +225,8 @@ static void alarmToJson(const AlarmEntry &a, JsonObject o) {
   o["flash"] = a.flash;
   o["duration"] = a.durationMinutes;
   o["snooze"] = a.snoozeMinutes;
+  o["skipHolidays"] = a.skipHolidays;
+  o["sunrise"] = a.sunriseMinutes;
 }
 
 static bool alarmFromJson(JsonObjectConst o, AlarmEntry &a) {
@@ -232,6 +241,28 @@ static bool alarmFromJson(JsonObjectConst o, AlarmEntry &a) {
   a.flash = o["flash"] | true;
   a.durationMinutes = constrain(o["duration"] | 5, 1, 30);
   a.snoozeMinutes = constrain(o["snooze"] | 9, 1, 30);
+  a.skipHolidays = o["skipHolidays"] | false;
+  a.sunriseMinutes = constrain(o["sunrise"] | 0, 0, 60);
+  return true;
+}
+
+// Icon names of the HTTP and MQTT message interface, in MessageIcon order.
+static const char *const ICON_NAMES[] = {"none", "calendar", "cake", "trash", "hourglass", "star", "suitcase", "warning",
+                                         "bell", "news", "sunrise", "sunset", "moon", "wifi", "weather", "heart"};
+
+bool notificationFromJson(JsonObjectConst o, Notification &note) {
+  note.text = limitText(o["text"] | "", MAX_TEXT_LENGTH);
+  if (note.text.isEmpty()) return false;
+  note.color = o["color"].is<const char *>() ? jsonColor(o["color"], 0) : 0;
+  const char *icon = o["icon"] | "none";
+  for (uint8_t i = 0; i < sizeof(ICON_NAMES) / sizeof(ICON_NAMES[0]); i++) {
+    if (strcmp(icon, ICON_NAMES[i]) == 0) note.icon = i;
+  }
+  note.repeats = constrain(o["repeats"] | 1, 1, 10);
+  note.speed = constrain(o["speed"] | 0, 0, 10);
+  note.rainbow = o["rainbow"] | false;
+  note.sound = o["sound"] | false;
+  note.wake = o["wake"] | false;
   return true;
 }
 
@@ -513,6 +544,59 @@ static void saveEvents(AsyncWebServerRequest *request, JsonVariant &json) {
   sendEvents(request);
 }
 
+// Keeps a one-time alarm switched off after it has rung.
+bool storeAlarms() {
+  JsonDocument stored;
+  JsonArray out = stored.to<JsonArray>();
+  for (const AlarmEntry &a : alarms) alarmToJson(a, out.add<JsonObject>());
+  return writeBlob("alarms", stored);
+}
+
+static void handleNotify(AsyncWebServerRequest *request, JsonVariant &json) {
+  if (!requireAdminAuth(request)) return;
+  Notification note;
+  if (!notificationFromJson(json.as<JsonObjectConst>(), note)) return sendJsonError(request, 400, "Bitte einen Text eingeben.");
+  StateLock lock;
+  pagesNotify(note);
+  request->send(200, "application/json", "{\"ok\":true}");
+}
+
+// {"seconds": 300, "label": "Tee"}; 0 seconds cancels the timer.
+static void handleTimer(AsyncWebServerRequest *request, JsonVariant &json) {
+  if (!requireAdminAuth(request)) return;
+  const int32_t seconds = json["seconds"] | -1;
+  if (seconds < 0 || seconds > 86400) return sendJsonError(request, 400, "Bitte eine Dauer bis 24 Stunden eingeben.");
+  StateLock lock;
+  timerStart(seconds, limitText(json["label"] | "", 40));
+  request->send(200, "application/json", "{\"ok\":true}");
+}
+
+// {"on": true, "brightness": 40}; brightness null returns to the settings.
+static void handlePower(AsyncWebServerRequest *request, JsonVariant &json) {
+  if (!requireAdminAuth(request)) return;
+  StateLock lock;
+  if (json["on"].is<bool>()) displayOn = json["on"].as<bool>();
+  JsonVariantConst brightness = json["brightness"];
+  if (brightness.is<int>()) {
+    displayBrightnessOverride = constrain(brightness.as<int>(), 0, config.fullBrightnessUnlocked ? 255 : static_cast<int>(SAFE_BRIGHTNESS_MAX));
+  } else {
+    displayBrightnessOverride = -1;
+  }
+  lastRender = 0;
+  request->send(200, "application/json", "{\"ok\":true}");
+}
+
+// Time of the browser for clocks without internet access. NTP always wins.
+static void handleTime(AsyncWebServerRequest *request, JsonVariant &json) {
+  if (!requireAdminAuth(request)) return;
+  const int64_t epoch = json["epoch"] | static_cast<int64_t>(0);
+  if (epoch < 1704067200LL || epoch > 4102444800LL) return sendJsonError(request, 400, "Ungültige Uhrzeit.");
+  StateLock lock;
+  if (!lastConfirmedNtpSync()) setClockFromBrowser(epoch);
+  lastRender = 0;
+  request->send(200, "application/json", "{\"ok\":true}");
+}
+
 static void sendAlarms(AsyncWebServerRequest *request) {
   if (!requireAdminAuth(request)) return;
   StateLock lock;
@@ -586,7 +670,11 @@ void registerFeatureRoutes(AsyncWebServer &web) {
   // JSON POST handlers first: GET routes with the same path would also match.
   web.addHandler(jsonRoute("/api/texts/preview", previewText, 2000));
   web.addHandler(jsonRoute("/api/texts", saveTexts, 12000));
-  web.addHandler(jsonRoute("/api/events", saveEvents, 24000));
+  web.addHandler(jsonRoute("/api/events", saveEvents, 32000));
+  web.addHandler(jsonRoute("/api/notify", handleNotify, 2000));
+  web.addHandler(jsonRoute("/api/timer", handleTimer, 500));
+  web.addHandler(jsonRoute("/api/display/power", handlePower, 200));
+  web.addHandler(jsonRoute("/api/time", handleTime, 200));
   web.addHandler(jsonRoute("/api/alarms", saveAlarms, 4000));
   web.addHandler(jsonRoute("/api/extras", saveExtras, 8000));
   web.on("/api/texts", HTTP_GET, sendTexts);
@@ -623,6 +711,15 @@ void addFeatureStatus(JsonObject status) {
   status["alarmRinging"] = alarmRinging();
   status["page"] = PAGE_KEYS[pagesCurrentType()];
   status["newsCount"] = newsItems.size();
+  status["clockSet"] = clockIsSet();
+  status["displayOn"] = displayOn;
+  status["brightnessNow"] = FastLED.getBrightness();
+  if (timerRunning()) {
+    status["timerRemaining"] = timerRemainingSeconds();
+    status["timerLabel"] = timerName();
+  }
+  if (config.ldrPin) status["ldrReading"] = ldrReading();
+  if (config.mqttEnabled) status["mqttState"] = mqttStateText();
   if (!newsError.isEmpty()) status["newsError"] = newsError;
   int16_t rise, set;
   if (sunTimesToday(rise, set)) {
@@ -637,5 +734,5 @@ void addFeatureStatus(JsonObject status) {
   status["moonPhase"] = cal::moonPhaseName(phase, config.language == "en");
   status["moonIllumination"] = cal::moonIllumination(age);
   struct tm t;
-  if (getLocalTime(&t, 10)) status["calendarWeek"] = cal::isoWeek(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+  if (clockTime(&t)) status["calendarWeek"] = cal::isoWeek(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
 }

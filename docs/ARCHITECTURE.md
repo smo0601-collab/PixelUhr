@@ -393,3 +393,15 @@ serves these arrays with `Content-Encoding: gzip`, `Cache-Control: no-cache`
 and an ETag. After editing `data/`, run `python3 tools/embed_web.py`; CI fails
 when the committed header is out of date. Older notes in this document about
 LittleFS, `uploadfs` and `/api/update/web` refer to PixelClock and no longer apply.
+
+## Additions in 1.1.0
+
+- **Clock trust** (`clockIsSet()` in `network_time.cpp`): the build time only seeds the TLS date check. Display, alarms and
+  schedules use `clockTime()`, which fails until NTP, the browser or a restart with retained RTC time supplied the time.
+- **Firmware probation** (`verifyRollbackLater()` and `serviceFirmwareConfirm()` in `main.cpp`): a new image is confirmed after
+  60 s; until then a reset makes the bootloader return to the previous slot. Never confirm after another slot was selected
+  (`firmwareSwitched`), that would confirm the new image instead.
+- **Notifications** share one player (`pagesNotify()`) for the web page, HTTP, MQTT and reminders.
+- **Transitions** blend the last sent frame with the incoming page in `prepareDisplayFrame()`; `pagesTransitionToken()` starts them.
+- **MQTT** runs in the network worker. A weather request may block it for about 40 s, hence the 120 s keep-alive.
+- **Events** leave out default values in flash and JSON; `eventFromJson()` and `completeEvents()` in `features.js` restore them.

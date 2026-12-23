@@ -41,3 +41,6 @@ uint32_t displayPreviewUntil = 0;
 DisplayPreviewFields displayPreviewBackup = {};
 bool pendingFactoryWipe = false;
 uint8_t resetCountdownSeconds = 0;
+bool displayOn = true;
+bool firmwareSwitched = false;
+int16_t displayBrightnessOverride = -1;

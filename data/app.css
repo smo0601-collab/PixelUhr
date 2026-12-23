@@ -1523,3 +1523,24 @@ textarea {
   .holidayItem { grid-template-columns: 120px minmax(0, 1fr); }
   .pageOrderRow { grid-template-columns: minmax(0, 1fr) 82px auto auto; padding-left: 10px; }
 }
+
+/* Quick actions, forecast and calendar import (1.1.0) */
+.quickGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px 28px; }
+.quickBlock { display: grid; gap: 10px; align-content: start; min-width: 0; }
+#timerSetup { display: grid; gap: 10px; }
+#timerSetup .inputRow { grid-template-columns: 84px minmax(0, 1fr) auto; }
+.timerActive { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.timerActive strong { font-size: 30px; font-variant-numeric: tabular-nums; }
+.timerActive[hidden], #timerSetup[hidden], .ldrField[hidden], .mqttField[hidden], .weatherForecast[hidden] { display: none; }
+.weatherForecast { display: grid; gap: 4px; }
+.weatherForecast > div { display: grid; grid-template-columns: minmax(82px, max-content) 22px 1fr; align-items: center; gap: 8px; font-size: 14px; }
+.icsNames { display: grid; gap: 6px; }
+.alarmWhen:empty { display: none; }
+.alarmWhen { margin: 0; }
+.weatherCard .weatherForecast { margin: 8px 0; }
+.alarmList { grid-template-columns: minmax(0, 1fr); }
+.alarmCard { min-width: 0; }
+@media (max-width: 420px) {
+  .alarmTime { min-width: 0; max-width: 150px; font-size: 18px; }
+  .dayPicker { gap: 5px; }
+}

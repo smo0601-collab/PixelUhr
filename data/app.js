@@ -54,9 +54,12 @@ const fields = [
   "brightness", "fullBrightnessUnlocked", "wiringMode", "origin", "displayMode", "colorOrder",
   "temperatureUnit", "weatherIconEnabled", "hourFormat", "colorWeekday", "colorText", "colorPoint", "colorColon", "timePageSeconds", "pageSeconds",
   "colorGradientMode", "autoPage", "selectedPage", "nightBrightness", "nightStart", "nightEnd",
-  "pageOrder", "nightMode", "buzzerPin", "buzzerActiveLow"
+  "pageOrder", "nightMode", "buzzerPin", "buzzerActiveLow", "transition", "maxMilliamps", "ldrPin", "ldrDark", "ldrBright",
+  "mqttEnabled", "mqttHost", "mqttPort", "mqttUser", "mqttDiscovery"
 ];
 const pageNames = ["overview", "display", "texts", "events", "weather", "alarms", "extras", "network", "hardware", "update", "system"];
+// ADC1 pins; ADC2 does not work while Wi-Fi is on.
+const ldrPins = [32, 33, 34, 35, 36, 39];
 const buzzerPins = [4, 5, 13, 14, 16, 17, 19, 21, 22, 23, 25, 26, 27, 32, 33];
 // Open-Meteo "models" ids, same list as src/weather_models.h; "" = best_match.
 const openMeteoModels = [
@@ -81,7 +84,7 @@ const previewFields = [
   "hourFormat", "colorWeekday", "colorText", "colorPoint", "colorColon", "colorGradientMode", "autoPage", "selectedPage",
   "pageSeconds", "timePageSeconds", "nightMode"
 ];
-const secretFields = ["password", "adminPassword", "openWeatherApiKey", "weatherApiKey", "setupApPassword"];
+const secretFields = ["password", "adminPassword", "openWeatherApiKey", "weatherApiKey", "setupApPassword", "mqttPassword"];
 const settingsExportFormat = "pixeluhr-settings";
 const liveIdleMs = 5 * 60 * 1000;
 
@@ -497,6 +500,10 @@ function fillPins() {
   const buzzer = $("buzzerPin").value;
   $("buzzerPin").innerHTML = `<option value="0">${tr("Kein Summer")}</option>` +
     buzzerPins.map((pin) => `<option value="${pin}">GPIO ${pin}${pin === 25 ? ` (${tr("Standard")})` : ""}</option>`).join("");
+  const sensor = $("ldrPin").value;
+  $("ldrPin").innerHTML = `<option value="0">${tr("Kein Sensor")}</option>` +
+    ldrPins.map((pin) => `<option value="${pin}">GPIO ${pin}</option>`).join("");
+  if (sensor) $("ldrPin").value = sensor;
   if (buzzer) $("buzzerPin").value = buzzer;
 }
 
@@ -797,6 +804,7 @@ function setForm(config) {
   updateNightModeControls();
   $("adminPasswordClear").checked = false;
   updateAdminPasswordControls();
+  updateDeviceControls();
   savedForm = formBody().toString();
   updateDirtyState();
 }
@@ -824,6 +832,8 @@ function formBody() {
   if (openWeatherApiKey) data.set("openWeatherApiKey", openWeatherApiKey);
   const weatherApiKey = $("weatherApiKey").value.trim();
   if (weatherApiKey) data.set("weatherApiKey", weatherApiKey);
+  const mqttPassword = $("mqttPassword").value;
+  if (mqttPassword) data.set("mqttPassword", mqttPassword);
   return data;
 }
 
@@ -1086,6 +1096,9 @@ async function fetchStatus() {
   updateCapabilityUi();
   renderConnection(status);
   renderWeather(status);
+  renderForecast(status);
+  updateDeviceControls();
+  provideBrowserTime(status);
   setDeviceClock(status);
   currentFirmwareVersion = status.firmwareVersion || currentFirmwareVersion;
   $("firmwareLine").textContent = formatVersion(status.firmwareVersion) || "-";
@@ -1147,6 +1160,58 @@ function updateAdminPasswordControls() {
     ? "Zurzeit ist kein Passwort gesetzt: Anmeldung nur mit dem Benutzernamen, Passwort leer lassen."
     : "Ein Passwort ist gesetzt.");
   $("adminPasswordClear").closest("label").hidden = Boolean(savedConfig?.adminPasswordIsDefault);
+}
+
+// Light sensor and MQTT fields that only matter while the feature is on.
+function updateDeviceControls() {
+  const sensor = Number($("ldrPin").value) > 0;
+  for (const el of document.querySelectorAll(".ldrField")) el.hidden = !sensor;
+  const mqtt = $("mqttEnabled").checked;
+  for (const el of document.querySelectorAll(".mqttField")) el.hidden = !mqtt;
+  const status = lastStatus || {};
+  $("ldrReadingLine").textContent = Number.isFinite(status.ldrReading)
+    ? trFormat("Aktueller Messwert: {value}", { value: status.ldrReading })
+    : tr("Der Messwert erscheint nach dem Speichern.");
+  for (const id of ["ldrDarkBtn", "ldrBrightBtn"]) $(id).disabled = !Number.isFinite(status.ldrReading);
+  const states = {
+    online: "Mit dem Broker verbunden.", connecting: "Verbindung wird aufgebaut...", off: "",
+    refused: "Der Broker lehnt die Anmeldung ab. Benutzer und Passwort prüfen.",
+    unreachable: "Broker nicht erreichbar. Adresse und Port prüfen."
+  };
+  $("mqttStateLine").textContent = mqtt && status.mqttState ? tr(states[status.mqttState] || "") : "";
+  $("rollbackPanel").hidden = !capabilities.rollback;
+}
+
+function renderForecast(status) {
+  const box = $("weatherForecast");
+  const days = Array.isArray(status.forecast) ? status.forecast : [];
+  box.hidden = !days.length;
+  if (!days.length) return;
+  const today = /^(\d{4})-(\d{2})-(\d{2})/.exec(status.localTime || "");
+  box.replaceChildren(...days.map((day, index) => {
+    const row = document.createElement("div");
+    const date = today ? new Date(Date.UTC(Number(today[1]), Number(today[2]) - 1, Number(today[3]) + index + 1)) : null;
+    const name = index === 0 || !date ? tr("Morgen")
+      : date.toLocaleDateString(currentLanguage === "de" ? "de-DE" : "en-GB", { weekday: "long", timeZone: "UTC" });
+    row.innerHTML = '<span></span><svg class="icon" aria-hidden="true"><use></use></svg><span></span>';
+    row.children[0].textContent = name;
+    row.querySelector("use").setAttribute("href", `#${weatherIconId(day.code)}`);
+    row.children[2].textContent = `${Math.round(day.min)}° / ${Math.round(day.max)}°${Number.isFinite(day.rain) ? ` · ${Math.round(day.rain)} %` : ""}`;
+    row.title = weatherDescription(day.code);
+    return row;
+  }));
+}
+
+// Without internet the clock has no time source; offer the one of this device.
+let browserTimeSent = false;
+async function provideBrowserTime(status) {
+  if (status.clockSet !== false || browserTimeSent) return;
+  browserTimeSent = true;
+  const res = await apiFetch("/api/time", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ epoch: Math.floor(Date.now() / 1000) })
+  }).catch(() => null);
+  if (res?.ok) message("Uhrzeit von diesem Gerät übernommen, bis die Uhr das Internet erreicht.");
 }
 
 function updateNightModeControls() {
@@ -1242,6 +1307,7 @@ async function saveConfig() {
       $("hostname").value = data.hostname;
       savedConfig.hostname = data.hostname;
     }
+    if (body.has("mqttPassword")) savedConfig.hasMqttPassword = true;
     if (data.setupApPasswordIsDefault !== undefined) savedConfig.setupApPasswordIsDefault = data.setupApPasswordIsDefault;
     if (data.url) savedConfig.url = data.url;
     if (data.locationLabel) savedConfig.locationLabel = data.locationLabel;
@@ -1789,6 +1855,20 @@ function bindAction(id, action) {
 $("weatherProvider").addEventListener("change", updateProviderFields);
 $("autoPage").addEventListener("change", updatePageControls);
 $("nightMode").addEventListener("change", updateNightModeControls);
+$("ldrPin").addEventListener("change", updateDeviceControls);
+$("mqttEnabled").addEventListener("change", updateDeviceControls);
+for (const [button, field] of [["ldrDarkBtn", "ldrDark"], ["ldrBrightBtn", "ldrBright"]]) {
+  $(button).addEventListener("click", async () => {
+    await loadStatus().catch(() => {});
+    if (!Number.isFinite(lastStatus?.ldrReading)) return;
+    $(field).value = lastStatus.ldrReading;
+    updateDirtyState();
+  });
+}
+bindAction("rollbackBtn", async () => {
+  if (!confirm(tr("Vorherige Firmware-Version starten? Die Uhr startet neu."))) return;
+  await postAction("/api/update/rollback", "Vorherige Version wird gestartet...", { restart: true });
+});
 $("adminPasswordClear").addEventListener("change", updateAdminPasswordControls);
 bindAction("buzzerTestBtn", async () => {
   if (dirty) message("Bitte zuerst speichern, damit der Summer-Pin übernommen wird.");

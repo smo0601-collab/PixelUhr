@@ -5,6 +5,8 @@
 #include "app_state.h"
 #include "features.h"
 #include "web_updates.h"
+#include "mqtt_link.h"
+#include <Update.h>
 
 static bool restartRequiredSinceBoot = false;
 // The web interface is compiled into the firmware (src/web_assets.h, generated
@@ -109,6 +111,17 @@ void sendConfigJson(AsyncWebServerRequest *request) {
   doc["nightMode"] = c.nightMode;
   doc["buzzerPin"] = c.buzzerPin;
   doc["buzzerActiveLow"] = c.buzzerActiveLow;
+  doc["transition"] = c.transition;
+  doc["maxMilliamps"] = c.maxMilliamps;
+  doc["ldrPin"] = c.ldrPin;
+  doc["ldrDark"] = c.ldrDark;
+  doc["ldrBright"] = c.ldrBright;
+  doc["mqttEnabled"] = c.mqttEnabled;
+  doc["mqttHost"] = c.mqttHost;
+  doc["mqttPort"] = c.mqttPort;
+  doc["mqttUser"] = c.mqttUser;
+  doc["hasMqttPassword"] = !c.mqttPassword.isEmpty();
+  doc["mqttDiscovery"] = c.mqttDiscovery;
   JsonArray pageTypes = doc["pageTypes"].to<JsonArray>();
   for (const char *key : PAGE_KEYS) pageTypes.add(key);
   doc["restartRequired"] = restartRequiredSinceBoot;
@@ -178,6 +191,11 @@ void scheduleRestart(uint32_t delayMs) {
   restartAt = millis() + delayMs;
 }
 
+static String mqttSignature() {
+  return String(config.mqttEnabled) + '|' + config.mqttHost + '|' + config.mqttPort + '|' + config.mqttUser + '|' +
+         config.mqttPassword + '|' + config.mqttDiscovery + '|' + config.fullBrightnessUnlocked;
+}
+
 void handleConfigPost(AsyncWebServerRequest *request) {
   StateLock lock;
   if (!requireAdminAuth(request)) return;
@@ -208,6 +226,7 @@ void handleConfigPost(AsyncWebServerRequest *request) {
   const uint8_t oldHeight = config.height;
   const uint8_t oldDataPin = config.dataPin;
   const bool oldColorRgb = config.colorRgb;
+  const uint16_t oldMaxMilliamps = config.maxMilliamps;
   const String oldSsid = config.ssid;
   const String oldPassword = config.password;
   const String oldWifiCountry = config.wifiCountry;
@@ -265,7 +284,23 @@ void handleConfigPost(AsyncWebServerRequest *request) {
   const int buzzerPin = paramValue(request, "buzzerPin", String(config.buzzerPin)).toInt();
   config.buzzerPin = (buzzerPin >= 0 && buzzerPin <= 39 && buzzerPin != config.dataPin) ? buzzerPin : 0;
   config.buzzerActiveLow = paramValue(request, "buzzerActiveLow", config.buzzerActiveLow ? "1" : "0") == "1";
+  config.transition = constrain(paramValue(request, "transition", String(config.transition)).toInt(), 0, TRANSITION_MAX);
+  config.maxMilliamps = constrain(paramValue(request, "maxMilliamps", String(config.maxMilliamps)).toInt(), 0, 20000);
+  config.ldrPin = constrain(paramValue(request, "ldrPin", String(config.ldrPin)).toInt(), 0, 39);
+  config.ldrDark = constrain(paramValue(request, "ldrDark", String(config.ldrDark)).toInt(), 0, 4095);
+  config.ldrBright = constrain(paramValue(request, "ldrBright", String(config.ldrBright)).toInt(), 0, 4095);
+  const String oldMqtt = mqttSignature();
+  config.mqttEnabled = paramValue(request, "mqttEnabled", config.mqttEnabled ? "1" : "0") == "1";
+  config.mqttHost = paramValue(request, "mqttHost", config.mqttHost).substring(0, 100);
+  config.mqttPort = constrain(paramValue(request, "mqttPort", String(config.mqttPort)).toInt(), 1, 65535);
+  config.mqttUser = paramValue(request, "mqttUser", config.mqttUser).substring(0, 64);
+  const String newMqttPassword = paramValue(request, "mqttPassword", "").substring(0, 128);
+  if (!newMqttPassword.isEmpty()) config.mqttPassword = newMqttPassword;
+  if (config.mqttUser.isEmpty()) config.mqttPassword = "";
+  config.mqttDiscovery = paramValue(request, "mqttDiscovery", config.mqttDiscovery ? "1" : "0") == "1";
+  normalizeHardwareConfig();
   readDisplayParams(request);
+  if (oldMqtt != mqttSignature()) mqttSettingsChanged();
   // The submitted values replace any running preview.
   endDisplayPreview(false);
   saveConfig();
@@ -301,6 +336,7 @@ void handleConfigPost(AsyncWebServerRequest *request) {
     oldHeight != config.height ||
     oldDataPin != config.dataPin ||
     oldColorRgb != config.colorRgb ||
+    oldMaxMilliamps != config.maxMilliamps ||
     oldSsid != config.ssid ||
     oldPassword != config.password ||
     oldWifiCountry != config.wifiCountry ||
@@ -396,6 +432,7 @@ void sendStatusJson(AsyncWebServerRequest *request) {
   capabilities["locationResult"] = true;
   capabilities["pixeluhrFeatures"] = true;
   capabilities["embeddedWeb"] = true;
+  capabilities["rollback"] = Update.canRollBack();
   if (isnan(weather.temperature)) {
     doc["temperature"] = nullptr;
   } else {
@@ -422,11 +459,20 @@ void sendStatusJson(AsyncWebServerRequest *request) {
   optional("windSpeed", weather.windSpeed, false);
   optional("windGust", weather.windGust, false);
   optional("precipProbability", weather.precipProbability, false);
+  JsonArray forecast = doc["forecast"].to<JsonArray>();
+  for (const DayForecast &day : weather.forecast) {
+    if (isnan(day.temperatureMax)) continue;
+    JsonObject o = forecast.add<JsonObject>();
+    o["min"] = displayTemperature(day.temperatureMin);
+    o["max"] = displayTemperature(day.temperatureMax);
+    o["code"] = day.weatherCode;
+    if (!isnan(day.precipProbability)) o["rain"] = day.precipProbability;
+  }
   addFeatureStatus(doc.as<JsonObject>());
   doc["lastNtpMs"] = lastNtpSync;
   doc["lastNtpAttemptMs"] = lastNtpAttempt;
   struct tm timeinfo;
-  if (getLocalTime(&timeinfo, 10)) {
+  if (clockTime(&timeinfo)) {
     char now[24];
     strftime(now, sizeof(now), "%Y-%m-%d %H:%M:%S", &timeinfo);
     doc["localTime"] = now;
@@ -646,6 +692,7 @@ void setupServer() {
   server.on("/api/display/preview/cancel", HTTP_POST, handleDisplayPreviewCancel);
   server.on("/api/display/preview", HTTP_POST, handleDisplayPreview);
   server.on("/api/update/firmware", HTTP_POST, handleFirmwareUpdateDone, handleFirmwareUpdateUpload);
+  server.on("/api/update/rollback", HTTP_POST, handleFirmwareRollback);
   server.on("/api/weather/refresh", HTTP_POST, [](AsyncWebServerRequest *request) {
     if (!requireAdminAuth(request)) return;
     StateLock lock;

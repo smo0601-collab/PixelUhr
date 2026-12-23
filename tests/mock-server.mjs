@@ -7,7 +7,7 @@ const portArg = process.argv.find((arg) => arg.startsWith('--port='));
 const port = Number(portArg?.slice(7) || process.env.PIXELUHR_MOCK_PORT || 8765);
 // --first-run (or PIXELUHR_MOCK_FIRST_RUN=1) simulates a fresh clock: setup AP, no Wi-Fi, default login.
 const firstRun = process.argv.includes('--first-run') || process.env.PIXELUHR_MOCK_FIRST_RUN === '1';
-const restartKeys = new Set(['ssid', 'password', 'wifiCountry', 'hostname', 'width', 'height', 'dataPin', 'colorOrder']);
+const restartKeys = new Set(['ssid', 'password', 'wifiCountry', 'hostname', 'width', 'height', 'dataPin', 'colorOrder', 'maxMilliamps']);
 let setupMode = firstRun;
 const config = {
   ssid: firstRun ? '' : 'PixelUhr-Test', hasPassword: !firstRun, wifiCountry: 'DE', hostname: 'pixeluhr', cityName: 'Berlin',
@@ -23,7 +23,9 @@ const config = {
   url: 'http://pixeluhr.local', restartRequired: false, setupApSsid: 'PixelUhr-Setup-A1B2C3',
   setupApPasswordIsDefault: true, routerHostname: 'pixeluhr-A1B2C3',
   pageOrder: 'clock:0,date:0,weather:0,warning:0,events:0,texts:0', nightMode: 0, buzzerPin: 25, buzzerActiveLow: false,
-  pageTypes: ['clock', 'date', 'weather', 'weatherinfo', 'texts', 'events', 'week', 'sun', 'moon', 'quote', 'news', 'greeting', 'wifi', 'warning', 'animation']
+  pageTypes: ['clock', 'date', 'weather', 'weatherinfo', 'texts', 'events', 'week', 'sun', 'moon', 'quote', 'news', 'greeting', 'wifi', 'warning', 'animation', 'forecast'],
+  transition: 1, maxMilliamps: 2000, ldrPin: 0, ldrDark: 200, ldrBright: 3000,
+  mqttEnabled: false, mqttHost: '', mqttPort: 1883, mqttUser: '', hasMqttPassword: false, mqttDiscovery: true
 };
 // PixelUhr feature data (synthetic).
 const featureData = {
@@ -32,9 +34,9 @@ const featureData = {
     { enabled: true, text: 'Schönen Feierabend!', color: '#50B4FF', background: '#000000', speed: 6, direction: 0, font: 0, repeats: 2,
     pause: 2, duration: 0, permanent: false, rainbow: true, days: 62, from: '17:00', to: '19:00', date: '', until: '' }],
   events: [{ enabled: true, show: true, name: 'Weihnachten', description: '', text: '', date: '2026-12-24', time: '', type: 3, repeat: 1, interval: 1, lead: 30, color: '#FF3030' },
-    { enabled: true, show: true, name: 'Gelbe Tonne', description: '', text: '', date: '2026-09-01', time: '', type: 2, repeat: 3, interval: 2, lead: 1, color: '#FFD000' },
+    { enabled: true, show: true, name: 'Gelbe Tonne', description: '', text: '', date: '2026-09-01', time: '', type: 2, repeat: 3, interval: 2, lead: 1, color: '#FFD000', alert: 300 },
     { enabled: true, show: false, name: 'Anna', description: '', text: '', date: '1986-09-14', time: '', type: 1, repeat: 1, interval: 1, lead: 7, color: '#FF50A0' }],
-  alarms: [{ enabled: true, time: '06:45', days: 62, label: 'Aufstehen', buzzer: true, flash: true, duration: 5, snooze: 9 }],
+  alarms: [{ enabled: true, time: '06:45', days: 62, label: 'Aufstehen', buzzer: true, flash: true, duration: 5, snooze: 9, skipHolidays: true, sunrise: 15 }],
   extras: { holidays: true, holidayRegion: 'BY', observances: true, holidayLeadDays: 1, greetingName: 'Anna', quotes: '', quoteRandom: false,
     newsUrl: '', newsCount: 5, newsIntervalMinutes: 30, warnFrost: true, frostLimit: 0, warnHeat: true, heatLimit: 30, warnStorm: true,
     stormLimit: 60, warnThunder: true, detailDescription: true, detailFeels: true, detailMinMax: true, detailRain: true, detailWind: true,
@@ -46,6 +48,7 @@ const upcoming = [{ date: '2026-09-14', days: 3, text: 'Noch 3 Tage bis zum Gebu
 const holidays = [{ date: '2026-01-01', name: 'Neujahr', legal: true }, { date: '2026-12-24', name: 'Heiligabend', legal: false },
   { date: '2026-12-25', name: '1. Weihnachtstag', legal: true }];
 let alarmRinging = false;
+let displayOn = true, timerEnds = 0, timerLabel = '', clockSet = !process.argv.includes('--no-time');
 let scans = 0;
 let preview = null;
 const glyphs = {
@@ -118,18 +121,21 @@ http.createServer(async (req, res) => {
     if (url.pathname === '/api/config' && req.method === 'GET') { reply(200, config); return; }
     if (url.pathname === '/api/status') {
       reply(200, { wifiConnected: !setupMode, setupMode, ip: setupMode ? '192.168.4.1' : '192.0.2.10', url: config.url, lastNtpMs: setupMode ? 0 : 1000,
-        localTime: '2026-09-11 15:45:00', cityName: config.cityName, locationLabel: config.locationLabel, locationPending, ...(locationError ? { locationError } : {}),
+        ...(clockSet ? { localTime: '2026-09-11 15:45:00' } : {}), clockSet, displayOn,
+        ...(timerEnds > Date.now() ? { timerRemaining: Math.ceil((timerEnds - Date.now()) / 1000), timerLabel } : {}),
+        ...(config.ldrPin ? { ldrReading: 1480 } : {}), ...(config.mqttEnabled ? { mqttState: 'online' } : {}),
+        forecast: [{ min: 13.6, max: 21.2, code: 61, rain: 70 }, { min: 12, max: 24, code: 1, rain: 5 }], cityName: config.cityName, locationLabel: config.locationLabel, locationPending, ...(locationError ? { locationError } : {}),
         temperature: 22.4, temperatureMin: 16, temperatureMax: 25, temperatureUnit: 'C', weatherCode: 2,
         weatherProvider: ['Open-Meteo', 'OpenWeatherMap', 'DWD (Bright Sky)', 'MET Norway', 'WeatherAPI'][config.weatherProvider],
         weatherAgeMs: 360000, freeHeap: 156000, rssi: -48, wifiPowerSave: config.wifiPowerSave,
-        firmwareVersion: '1.0.0', uptimeMs: 90061000, resetReason: 'Task-Watchdog',
+        firmwareVersion: '1.1.0', uptimeMs: 90061000, resetReason: 'Task-Watchdog',
         minFreeHeap: 84000, networkStackFreeBytes: 4096, setupApSsid: config.setupApSsid,
         routerHostname: config.routerHostname, displayPreviewActive: Boolean(preview), weatherModel: config.weatherModel,
         feelsLike: 21, humidity: 55, windSpeed: 12, windGust: 25, precipProbability: 20, alarmRinging,
         sunrise: '06:41', sunset: '19:32', moonPhase: 'Zunehmender Mond', moonIllumination: 63, calendarWeek: 37, page: 'clock',
         capabilities: { pixeluhrFeatures: true, asyncWifiScan: true, weatherProviderMax: 4, wifiPowerSave: true, captivePortal: true,
           setupApPassword: true, setupTestPattern: true, displayFrame: true, displayPreview: true,
-          fullFactoryReset: true, resetButton: true, loginThrottle: true } }); return;
+          fullFactoryReset: true, resetButton: true, loginThrottle: true, rollback: true } }); return;
     }
     if (url.pathname === '/api/networks') {
       reply(200, ++scans % 3 ? { scanning: true } : { networks: [{ ssid: 'Test-Netz', rssi: -45, secure: true }, { ssid: 'Test-Netz', rssi: -60, secure: true },
@@ -140,13 +146,17 @@ http.createServer(async (req, res) => {
     for (const kind of ['texts', 'events', 'alarms', 'extras']) {
       if (url.pathname === `/api/${kind}`) {
         if (req.method === 'POST') featureData[kind] = JSON.parse(body)[kind];
-        const out = { [kind]: featureData[kind], max: { texts: 12, events: 40, alarms: 6 }[kind] };
+        const out = { [kind]: featureData[kind], max: { texts: 12, events: 120, alarms: 6 }[kind] };
         if (kind === 'events') Object.assign(out, { upcoming, holidays });
         if (kind === 'extras') out.news = { items: featureData.extras.newsUrl ? ['Erste Testmeldung', 'Zweite Testmeldung'] : [], error: '' };
         if (kind === 'alarms') Object.assign(out, { ringing: alarmRinging, buzzerPin: config.buzzerPin });
         reply(200, out); return;
       }
     }
+    if (url.pathname === '/api/notify') { reply(JSON.parse(body).text ? 200 : 400, { ok: true }); return; }
+    if (url.pathname === '/api/time') { clockSet = true; reply(200, { ok: true }); return; }
+    if (url.pathname === '/api/timer') { const t = JSON.parse(body); timerEnds = t.seconds ? Date.now() + t.seconds * 1000 : 0; timerLabel = t.label || ''; reply(200, { ok: true }); return; }
+    if (url.pathname === '/api/display/power') { displayOn = JSON.parse(body).on; reply(200, { ok: true }); return; }
     if (url.pathname === '/api/alarm/stop' || url.pathname === '/api/alarm/snooze') { alarmRinging = false; reply(200, { ok: true }); return; }
     if (url.pathname === '/api/alarm/test-ring') { alarmRinging = true; reply(200, { ok: true }); return; }
     if (url.pathname === '/api/display/preview/cancel') { preview = null; reply(200, { ok: true }); return; }
@@ -168,6 +178,7 @@ http.createServer(async (req, res) => {
         if (key === 'password') config.hasPassword = true;
         if (key === 'openWeatherApiKey') config.hasOpenWeatherApiKey = true;
         if (key === 'weatherApiKey') config.hasWeatherApiKey = true;
+        if (key === 'mqttPassword') config.hasMqttPassword = true;
         if (key === 'setupApPassword') config.setupApPasswordIsDefault = false;
         if (restartKeys.has(key) && (key === 'password' || changed)) config.restartRequired = true;
         if (/password|key/i.test(key)) continue;
@@ -198,7 +209,7 @@ http.createServer(async (req, res) => {
   if (!path.startsWith(root + '/') && !path.startsWith(root + '\\')) { res.writeHead(403); res.end(); return; }
   try {
     const data = await readFile(path);
-    res.writeHead(200, { 'Content-Type': ({ '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' })[extname(path)] || 'application/octet-stream' });
+    res.writeHead(200, { 'Content-Type': ({ '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' })[extname(path)] || 'application/octet-stream' });
     res.end(data);
   } catch { res.writeHead(404); res.end(); }
 }).listen(port, '127.0.0.1', () => console.log(`Mock UI: http://127.0.0.1:${port} (any test login)`));

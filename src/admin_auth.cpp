@@ -7,6 +7,7 @@
 
 #include "app_state.h"
 #include "runtime_policy.h"
+#include "schedule_logic.h"
 
 // Admin passwords are stored as salted PBKDF2-HMAC-SHA256. The browser sends
 // Basic credentials with every API request, so the digest of the last verified
@@ -166,10 +167,15 @@ static uint32_t clientAddress(AsyncWebServerRequest *request) {
   return client ? static_cast<uint32_t>(client->remoteIP()) : 0;
 }
 
+// See schedule::hostIsLocal(). With a password a foreign page cannot log in.
+static bool hostAccepted(AsyncWebServerRequest *request) {
+  return !adminPasswordIsDefault() || schedule::hostIsLocal(request->host().c_str());
+}
+
 // Side-effect free check for upload chunks.
 bool isAdminAuthorized(AsyncWebServerRequest *request) {
   StateLock lock;
-  return authorizationValid(authorizationHeader(request));
+  return hostAccepted(request) && authorizationValid(authorizationHeader(request));
 }
 
 static void sendRetryLater(AsyncWebServerRequest *request, uint32_t retryMs, const char *message) {
@@ -187,6 +193,10 @@ static void sendRetryLater(AsyncWebServerRequest *request, uint32_t retryMs, con
 
 bool requireAdminAuth(AsyncWebServerRequest *request) {
   StateLock lock;
+  if (!hostAccepted(request)) {
+    sendJsonError(request, 403, "Zugriff über diese Adresse ist nur mit Admin-Passwort möglich.");
+    return false;
+  }
   const uint32_t client = clientAddress(request);
   const uint32_t now = millis();
   const uint32_t retryMs = loginThrottle.retryAfterMs(client, now);

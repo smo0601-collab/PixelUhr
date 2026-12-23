@@ -39,7 +39,7 @@ constexpr const char *DEFAULT_LANGUAGE = "de";
 constexpr const char *DEFAULT_WIFI_COUNTRY = "DE";
 constexpr const char *DEFAULT_SETUP_AP_PASSWORD = "pixeluhr";
 constexpr const char *SETUP_AP_SSID_PREFIX = "PixelUhr-Setup-";
-#define FIRMWARE_VERSION_TEXT "1.0.3"
+#define FIRMWARE_VERSION_TEXT "1.1.0"
 constexpr const char *FIRMWARE_VERSION = FIRMWARE_VERSION_TEXT;
 extern const char FIRMWARE_VERSION_BINARY_MARKER[];
 // 1: plain admin password in NVS. 2: salted PBKDF2-HMAC-SHA256 hash.
@@ -53,6 +53,13 @@ constexpr uint32_t DISPLAY_PREVIEW_MS = 120000;
 constexpr uint8_t RESET_BUTTON_PIN = 0;
 constexpr uint32_t RESET_BUTTON_NOTICE_MS = 3000;
 constexpr uint32_t RESET_BUTTON_HOLD_MS = 10000;
+// A new firmware must run this long before the previous one is given up.
+constexpr uint32_t FIRMWARE_CONFIRM_MS = 60000;
+// Without Wi-Fi: reconnect every minute, open the setup network after 10 minutes.
+constexpr uint32_t WIFI_RECONNECT_MS = 60000;
+constexpr uint32_t WIFI_LOST_SETUP_MS = 10UL * 60UL * 1000UL;
+constexpr uint16_t DEFAULT_MAX_MILLIAMPS = 2000;
+constexpr uint8_t TRANSITION_MAX = 3;  // 0 none, 1 fade, 2 slide, 3 wipe
 
 struct AppConfig {
   String ssid;
@@ -110,6 +117,21 @@ struct AppConfig {
   // Active piezo buzzer: GPIO (0 = none) and whether LOW switches it on.
   uint8_t buzzerPin = 25;
   bool buzzerActiveLow = false;
+  uint8_t transition = 1;
+  // LED power budget in mA (0 = unlimited); FastLED dims frames above it.
+  uint16_t maxMilliamps = DEFAULT_MAX_MILLIAMPS;
+  // Light sensor on an ADC1 pin (32-39, 0 = none) and its readings in the
+  // dark and in a bright room; the order depends on the voltage divider.
+  uint8_t ldrPin = 0;
+  uint16_t ldrDark = 200;
+  uint16_t ldrBright = 3000;
+  // MQTT broker, optionally with Home Assistant discovery.
+  bool mqttEnabled = false;
+  String mqttHost;
+  uint16_t mqttPort = 1883;
+  String mqttUser;
+  String mqttPassword;
+  bool mqttDiscovery = true;
 };
 
 // Visual settings that /api/display/preview may change temporarily.
@@ -175,6 +197,9 @@ extern uint32_t displayPreviewUntil;
 extern DisplayPreviewFields displayPreviewBackup;
 extern bool pendingFactoryWipe;
 extern uint8_t resetCountdownSeconds;
+// Switched by the overview page or MQTT; not stored, back to normal after a restart.
+extern bool displayOn;
+extern int16_t displayBrightnessOverride;  // -1 = configured brightness
 
 // Hold only while copying/publishing shared state, never during HTTPS.
 class StateLock {
@@ -187,6 +212,7 @@ class StateLock {
 
 void loadConfig();
 void saveConfig();
+void normalizeHardwareConfig();
 DisplayPreviewFields captureDisplayPreviewFields(const AppConfig &source);
 void applyDisplayPreviewFields(AppConfig &target, const DisplayPreviewFields &fields);
 void endDisplayPreview(bool restore);
@@ -213,6 +239,16 @@ const char *resetReasonText();
 void applyWifiPowerSave();
 void seedTimeFromBuild();
 bool timeIsReasonable();
+// True once the time came from NTP, the browser or survived a restart. The
+// build time only seeds the TLS date check and must never reach the display.
+bool clockIsSet();
+bool clockTime(struct tm *out);
+void setClockFromBrowser(int64_t epochSeconds);
+void serviceWifi();
+void serviceFirmwareConfirm(bool force = false);
+// Set once another firmware slot is selected for the next start.
+extern bool firmwareSwitched;
+int ldrReading();
 
 void setupFastLed();
 void renderDisplay();

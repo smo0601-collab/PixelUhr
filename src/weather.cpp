@@ -295,12 +295,12 @@ static bool requestWeather(const AppConfig &source, WeatherState &sample) {
   } else if (source.weatherProvider == WEATHER_PROVIDER_WEATHER_API) {
     url = "https://api.weatherapi.com/v1/forecast.json?key=" + urlEncode(source.weatherApiKey) +
       "&q=" + String(source.latitude, 4) + "," + String(source.longitude, 4) +
-      "&days=1&aqi=no&alerts=no&hour=0";
+      "&days=3&aqi=no&alerts=no&hour=0";
   } else {
     url = "https://api.open-meteo.com/v1/forecast?latitude=" + String(source.latitude, 4) +
       "&longitude=" + String(source.longitude, 4) +
       "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m,wind_gusts_10m"
-      "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1";
+      "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&timezone=auto&forecast_days=3";
     if (!source.weatherModel.isEmpty()) url += "&models=" + source.weatherModel;
   }
   WiFiClientSecure client;
@@ -393,16 +393,7 @@ void fetchWeather() {
     weather.lastError = sample.lastError;
     return; // Keep the last valid sample and its age on all errors.
   }
-  weather.temperature = sample.temperature;
-  weather.temperatureMin = sample.temperatureMin;
-  weather.temperatureMax = sample.temperatureMax;
-  weather.weatherCode = sample.weatherCode;
-  weather.isDay = sample.isDay;
-  weather.feelsLike = sample.feelsLike;
-  weather.humidity = sample.humidity;
-  weather.windSpeed = sample.windSpeed;
-  weather.windGust = sample.windGust;
-  weather.precipProbability = sample.precipProbability;
+  static_cast<WeatherReading &>(weather) = sample;
   weather.lastModified = sample.lastModified;
   weather.lastFetch = millis();
   weather.lastError = "";

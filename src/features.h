@@ -11,9 +11,10 @@
 #include <vector>
 
 #include "calendar_logic.h"
+#include "schedule_logic.h"
 
 constexpr uint8_t MAX_TEXTS = 12;
-constexpr uint8_t MAX_EVENTS = 40;
+constexpr uint8_t MAX_EVENTS = 120;
 constexpr uint8_t MAX_ALARMS = 6;
 constexpr uint8_t MAX_NEWS = 10;
 constexpr size_t MAX_TEXT_LENGTH = 200;
@@ -38,6 +39,7 @@ enum PageType : uint8_t {
   PAGE_WIFI,
   PAGE_WARNING,
   PAGE_ANIMATION,
+  PAGE_FORECAST,
   PAGE_TYPE_COUNT
 };
 
@@ -100,6 +102,7 @@ struct CalendarEvent {
   uint8_t repeat = cal::REPEAT_NONE;
   uint8_t interval = 1;
   uint16_t leadDays = 7;       // shown from this many days before
+  int16_t alert = schedule::NO_ALERT;  // reminder, minutes before the start
   uint32_t color = 0x50B4FF;
 };
 
@@ -108,13 +111,31 @@ struct AlarmEntry {
   bool enabled = true;
   uint8_t hour = 7;
   uint8_t minute = 0;
-  uint8_t days = 0x3E;         // Monday to Friday
+  uint8_t days = 0x3E;         // Monday to Friday; 0 = once
   String label;
   bool buzzer = true;
   bool flash = true;
   uint8_t durationMinutes = 5;
   uint8_t snoozeMinutes = 9;
+  bool skipHolidays = false;   // silent on public holidays of the chosen state
+  uint8_t sunriseMinutes = 0;  // sunrise light before the alarm, 0 = off
 };
+
+// ---- Short messages ------------------------------------------------------
+// Shown once, right away (web page, HTTP API, MQTT, reminders).
+struct Notification {
+  String text;
+  uint32_t color = 0;          // 0 = message colour
+  uint8_t icon = 0;            // MessageIcon
+  uint8_t repeats = 1;
+  uint8_t speed = 0;           // 0 = message speed
+  bool rainbow = false;
+  bool sound = false;
+  bool wake = false;           // readable even while the display is dimmed or off
+};
+bool notificationFromJson(JsonObjectConst source, Notification &note);
+void pagesNotify(const Notification &note);
+bool notificationWakes();
 
 // ---- Extras --------------------------------------------------------------
 struct ExtrasConfig {
@@ -167,6 +188,7 @@ void loadUserData();
 void eraseUserData();
 void registerFeatureRoutes(AsyncWebServer &server);
 void addFeatureStatus(JsonObject status);
+bool storeAlarms();
 
 // Pages and messages (pages.cpp)
 void pagesReset();
@@ -179,6 +201,10 @@ String expandPlaceholders(const String &text);
 int32_t localToday(int *wday = nullptr, int *minuteOfDay = nullptr);
 void describeUpcoming(JsonArray out, size_t max);
 void describeHolidays(JsonArray out);
+uint8_t eventIcon(uint8_t type);
+String reminderText(const CalendarEvent &event, int32_t today, int minuteOfDay);
+// Changes whenever another page is shown; starts the page transition.
+uint32_t pagesTransitionToken();
 
 // Alarms, hourly chime and buzzer (alarm.cpp)
 void setupBuzzer();
@@ -190,6 +216,12 @@ bool alarmSnooze();
 void buzzerTest();
 bool chimeFlashActive(uint32_t now);
 bool buttonStopsAlarm();
+uint8_t sunriseLightLevel();
+void buzzerNotify();
+void timerStart(uint32_t seconds, const String &label);  // 0 cancels
+bool timerRunning();
+uint32_t timerRemainingSeconds();
+const String &timerName();
 
 // Sun times for night mode and the sun page (pages.cpp)
 bool sunTimesToday(int16_t &riseMinute, int16_t &setMinute);

@@ -276,3 +276,60 @@ test('the location field tells whether the place was found', () => {
   assert.equal(result({ locationPending: true, locationError: 'Geocoding HTTP 503' }, 'Ulm', 'Ulm').text, 'Ortssuche fehlgeschlagen: Geocoding HTTP 503');
   assert.equal(result(null, 'Ulm', 'Ulm'), null);
 });
+
+function icsHarness() {
+  const context = vm.createContext({ console });
+  vm.runInContext(fs.readFileSync('data/ics.js', 'utf8'), context);
+  return (text, today) => JSON.parse(JSON.stringify(vm.runInContext(`icsToEvents(parseIcs(${JSON.stringify(text)}), ${JSON.stringify(today)})`, context)));
+}
+const vevent = (...lines) => ['BEGIN:VEVENT', ...lines, 'END:VEVENT'].join('\r\n');
+
+test('calendar files: waste dates, folding, escapes, past dates and duplicates', () => {
+  const read = icsHarness();
+  const text = ['\uFEFFBEGIN:VCALENDAR',
+    vevent('DTSTART;VALUE=DATE:20270105', 'SUMMARY;LANGUAGE=de:Gelbe Tonne\\, Bezirk', '  4'),
+    vevent('DTSTART;VALUE=DATE:20270105', 'SUMMARY:Gelbe Tonne\\, Bezirk 4'),
+    vevent('DTSTART;VALUE=DATE:20261201', 'SUMMARY:Restmüll'),
+    vevent('DTSTART;TZID=Europe/Berlin:20261230T093000', 'SUMMARY:Sperrmüll', 'BEGIN:VALARM', 'SUMMARY:Alarmtext', 'DTSTART:20200101', 'END:VALARM'),
+    vevent('DTSTART:20270101T000000', 'SUMMARY:Abgesagt', 'STATUS:CANCELLED'),
+    vevent('SUMMARY:Ohne Datum'), 'END:VCALENDAR'].join('\r\n');
+  const { events, unsupported } = read(text, '2026-12-23');
+  assert.equal(unsupported, 0);
+  assert.deepEqual(events, [
+    { name: 'Sperrmüll', time: '09:30', repeat: 0, interval: 1, date: '2026-12-30' },
+    { name: 'Gelbe Tonne, Bezirk 4', time: '', repeat: 0, interval: 1, date: '2027-01-05' }]);
+  assert.deepEqual(read('kein Kalender', '2026-12-23'), { events: [], unsupported: 0 });
+});
+
+test('calendar files: series become repeating events or single dates', () => {
+  const read = icsHarness();
+  const one = (rule, start = '20261224', ...more) => read(vevent(`DTSTART;VALUE=DATE:${start}`, 'SUMMARY:X', `RRULE:${rule}`, ...more), '2026-12-23');
+  assert.deepEqual(one('FREQ=WEEKLY;INTERVAL=2').events, [{ name: 'X', time: '', repeat: 3, interval: 2, date: '2026-12-24' }]);
+  assert.equal(one('FREQ=WEEKLY;BYDAY=TH').events[0].repeat, 3);
+  assert.equal(one('FREQ=YEARLY', '19860914').events[0].date, '1986-09-14');
+  assert.equal(one('FREQ=MONTHLY;BYMONTHDAY=24').events[0].repeat, 2);
+  // Limited series and exceptions are expanded.
+  assert.deepEqual(one('FREQ=WEEKLY;COUNT=3', '20261217').events.map((e) => e.date), ['2026-12-24', '2026-12-31']);
+  assert.deepEqual(one('FREQ=WEEKLY;UNTIL=20270107', '20261224', 'EXDATE;VALUE=DATE:20261231').events.map((e) => e.date), ['2026-12-24', '2027-01-07']);
+  assert.deepEqual(one('FREQ=MONTHLY;COUNT=3', '20270131').events.map((e) => e.date), ['2027-01-31', '2027-03-31', '2027-05-31']);
+  assert.equal(one('FREQ=DAILY').events.length, 366);
+  const special = one('FREQ=MONTHLY;BYDAY=2TU');
+  assert.equal(special.unsupported, 1);
+  assert.equal(special.events.length, 1);
+});
+
+test('every page type of the firmware has a name in the web interface', () => {
+  const firmware = fs.readFileSync('src/features.cpp', 'utf8');
+  const keys = [.../PAGE_KEYS\[PAGE_TYPE_COUNT\] = \{([^}]+)\}/.exec(firmware)[1].matchAll(/"(\w+)"/g)].map((m) => m[1]);
+  const web = fs.readFileSync('data/features.js', 'utf8');
+  const webKeys = [.../const pageTypeKeys = \[([^\]]+)\]/.exec(web)[1].matchAll(/"(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(webKeys, keys);
+  for (const key of keys) assert.match(web, new RegExp(`\\b${key}: "`));
+  assert.match(web, new RegExp(`maxEvents: ${/MAX_EVENTS = (\d+)/.exec(fs.readFileSync('src/features.h', 'utf8'))[1]}\\b`));
+});
+
+test('web interface, firmware and file marker carry the same version', () => {
+  const version = /FIRMWARE_VERSION_TEXT "([\d.]+)"/.exec(fs.readFileSync('src/app_state.h', 'utf8'))[1];
+  assert.match(fs.readFileSync('data/updates.js', 'utf8'), new RegExp(`PIXELUHR_LITTLEFS_VERSION=${version.replaceAll('.', '\\.')}"`));
+  assert.ok(!/\?v=(?!VERSION)/.test(fs.readFileSync('data/index.html', 'utf8').replaceAll(`?v=${version}`, '')));
+});

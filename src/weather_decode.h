@@ -26,6 +26,7 @@ inline void filterWeather(JsonDocument &filter, uint8_t provider) {
     for (const char *key : {"mintemp_c", "maxtemp_c", "daily_chance_of_rain", "daily_chance_of_snow"}) {
       filter["forecast"]["forecastday"][0]["day"][key] = true;
     }
+    filter["forecast"]["forecastday"][0]["day"]["condition"]["code"] = true;
   } else if (provider == WEATHER_PROVIDER_MET_NORWAY) {
     filter["data"]["instant"]["details"]["air_temperature"] = true;
     filter["data"]["instant"]["details"]["relative_humidity"] = true;
@@ -38,6 +39,7 @@ inline void filterWeather(JsonDocument &filter, uint8_t provider) {
     filter["daily"]["temperature_2m_max"][0] = true;
     filter["daily"]["temperature_2m_min"][0] = true;
     filter["daily"]["precipitation_probability_max"][0] = true;
+    filter["daily"]["weather_code"][0] = true;
   }
 }
 
@@ -49,6 +51,7 @@ inline void decodeWeather(JsonDocument &doc, uint8_t provider, WeatherReading &s
   sample.windSpeed = NAN;
   sample.windGust = NAN;
   sample.precipProbability = NAN;
+  for (DayForecast &day : sample.forecast) day = DayForecast();
   if (provider == WEATHER_PROVIDER_OPEN_WEATHER_MAP) {
     sample.temperature = doc["main"]["temp"] | NAN;
     sample.temperatureMin = doc["main"]["temp_min"] | NAN;
@@ -84,6 +87,13 @@ inline void decodeWeather(JsonDocument &doc, uint8_t provider, WeatherReading &s
     const float rain = doc["forecast"]["forecastday"][0]["day"]["daily_chance_of_rain"] | NAN;
     const float snow = doc["forecast"]["forecastday"][0]["day"]["daily_chance_of_snow"] | NAN;
     sample.precipProbability = isnan(snow) ? rain : isnan(rain) ? snow : (rain > snow ? rain : snow);
+    for (uint8_t i = 0; i < 2; i++) {
+      JsonVariantConst day = doc["forecast"]["forecastday"][i + 1]["day"];
+      sample.forecast[i].temperatureMin = day["mintemp_c"] | NAN;
+      sample.forecast[i].temperatureMax = day["maxtemp_c"] | NAN;
+      sample.forecast[i].weatherCode = normalizeWeatherApiCode(day["condition"]["code"] | -1);
+      sample.forecast[i].precipProbability = fmaxf(day["daily_chance_of_rain"] | NAN, day["daily_chance_of_snow"] | NAN);
+    }
   } else if (provider == WEATHER_PROVIDER_MET_NORWAY) {
     sample.temperature = doc["data"]["instant"]["details"]["air_temperature"] | NAN;
     const char *symbol = doc["data"]["next_1_hours"]["summary"]["symbol_code"] |
@@ -103,6 +113,12 @@ inline void decodeWeather(JsonDocument &doc, uint8_t provider, WeatherReading &s
     sample.windSpeed = doc["current"]["wind_speed_10m"] | NAN;
     sample.windGust = doc["current"]["wind_gusts_10m"] | NAN;
     sample.precipProbability = doc["daily"]["precipitation_probability_max"][0] | NAN;
+    for (uint8_t i = 0; i < 2; i++) {
+      sample.forecast[i].temperatureMin = doc["daily"]["temperature_2m_min"][i + 1] | NAN;
+      sample.forecast[i].temperatureMax = doc["daily"]["temperature_2m_max"][i + 1] | NAN;
+      sample.forecast[i].precipProbability = doc["daily"]["precipitation_probability_max"][i + 1] | NAN;
+      sample.forecast[i].weatherCode = doc["daily"]["weather_code"][i + 1] | -1;
+    }
   }
   if (isnan(sample.feelsLike)) sample.feelsLike = apparentTemperature(sample.temperature, sample.humidity, sample.windSpeed);
 }

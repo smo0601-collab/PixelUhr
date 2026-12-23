@@ -5,8 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="dark light">
     <title>PixelUhr</title>
+    <meta name="theme-color" content="#0b0d10">
+    <meta name="apple-mobile-web-app-title" content="PixelUhr">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/app.css?v=1.0.0">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="stylesheet" href="/app.css?v=1.1.0">
   </head>
   <body>
     <svg class="iconSprite" aria-hidden="true" focusable="false">
@@ -191,11 +194,50 @@
                 </div>
                 <div id="weatherLine" class="weatherDesc" data-no-i18n>Noch keine Wetterdaten</div>
                 <div id="weatherMeta" class="weatherMeta" data-no-i18n></div>
+                <div id="weatherForecast" class="weatherForecast" data-no-i18n hidden></div>
                 <div id="weatherAge" class="weatherMeta" data-no-i18n></div>
                 <p id="weatherError" class="inlineError" data-no-i18n hidden></p>
                 <div class="actionRow"><button id="weatherBtn" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-restart"></use></svg>Wetter aktualisieren</button></div>
               </section>
             </div>
+
+            <section id="quickPanel" class="panel" data-standalone hidden>
+              <div class="panelHeader">
+                <h2><svg class="sectionIcon" aria-hidden="true"><use href="#icon-star"></use></svg>Schnellzugriff</h2>
+                <button id="displayPowerBtn" type="button" data-no-i18n></button>
+              </div>
+              <div class="quickGrid">
+                <div class="quickBlock">
+                  <span class="fieldLabel">Nachricht an die Uhr</span>
+                  <span class="inputRow">
+                    <input id="quickText" maxlength="200" placeholder="z. B. Essen ist fertig!" aria-label="Nachricht an die Uhr">
+                    <button id="quickSendBtn" type="button">Senden</button>
+                  </span>
+                  <label class="check"><input id="quickSound" type="checkbox">Dabei kurz piepen</label>
+                </div>
+                <div class="quickBlock">
+                  <span class="fieldLabel">Timer</span>
+                  <div id="timerSetup">
+                    <span class="inputRow">
+                      <input id="timerMinutes" type="number" min="1" max="1440" value="10" inputmode="numeric" aria-label="Minuten">
+                      <input id="timerLabel" maxlength="40" placeholder="Bezeichnung (optional)" aria-label="Bezeichnung (optional)">
+                      <button id="timerStartBtn" type="button">Start</button>
+                    </span>
+                    <div class="presetRow timerPresets" data-no-i18n>
+                      <button class="ghost small" type="button" data-timer="3">3 min</button>
+                      <button class="ghost small" type="button" data-timer="5">5 min</button>
+                      <button class="ghost small" type="button" data-timer="10">10 min</button>
+                      <button class="ghost small" type="button" data-timer="25">25 min</button>
+                    </div>
+                  </div>
+                  <div id="timerActive" class="timerActive" hidden>
+                    <strong id="timerRemaining" data-no-i18n>--:--</strong>
+                    <span id="timerActiveLabel" class="itemMeta" data-no-i18n></span>
+                    <button id="timerStopBtn" type="button">Abbrechen</button>
+                  </div>
+                </div>
+              </div>
+            </section>
 
             <section id="overviewUpcoming" class="panel" hidden>
               <h2><svg class="sectionIcon" aria-hidden="true"><use href="#icon-calendar"></use></svg>Demnächst</h2>
@@ -286,6 +328,17 @@
               <p>Lege fest, welche Seiten die Uhr nacheinander zeigt und wie lange. Seiten ohne Inhalt (z. B. keine Termine) werden automatisch übersprungen.</p>
               <input id="pageOrder" name="pageOrder" type="hidden">
               <div id="pageOrderEditor" class="pageOrderList" data-no-i18n></div>
+              <div class="grid">
+                <label>
+                  Übergang zwischen den Seiten
+                  <select id="transition" name="transition">
+                    <option value="0">Ohne</option>
+                    <option value="1">Überblenden</option>
+                    <option value="2">Nach oben schieben</option>
+                    <option value="3">Wischen</option>
+                  </select>
+                </label>
+              </div>
               <p class="hint">Dauer 0 = Standard: Uhrzeit-Dauer bzw. „Andere Seiten“ für feste Seiten, bei Textseiten so lange, bis alle Meldungen durchgelaufen sind.</p>
             </section>
 
@@ -416,7 +469,7 @@
                 <button class="ghost small" type="button" data-text-preset="Herzlich willkommen!">Herzlich willkommen!</button>
                 <button class="ghost small" type="button" data-text-preset="Schönen Feierabend!">Schönen Feierabend!</button>
                 <button class="ghost small" type="button" data-text-preset="Bitte nicht vergessen: Mülltonnen rausstellen!">Mülltonnen rausstellen!</button>
-                <button class="ghost small" type="button" data-text-preset="Noch {tage:2026-12-24} Tage bis Weihnachten!">Countdown Weihnachten</button>
+                <button class="ghost small" type="button" data-text-preset="Noch {tage:12-24} Tage bis Weihnachten!">Countdown Weihnachten</button>
                 <button class="ghost small" type="button" data-text-preset="Es ist {zeit} Uhr, draußen {temp}">Uhrzeit und Temperatur</button>
               </div>
             </section>
@@ -427,7 +480,7 @@
                 Text
                 <textarea id="textValue" rows="2" maxlength="200" placeholder="z. B. Herzlich willkommen!"></textarea>
               </label>
-              <p class="hint">Platzhalter: {zeit}, {datum}, {wochentag}, {temp}, {kw}, {name} und {tage:2026-12-24} für einen Countdown in Tagen.</p>
+              <p class="hint">Platzhalter: {zeit}, {datum}, {wochentag}, {kw}, {name}, {temp}, {gefühlt}, {min}, {max}, {regen}, {wetter}, {aufgang}, {untergang}. Countdown: {tage:12-24} zählt jedes Jahr, {tage:2027-08-01} bis zu einem festen Datum.</p>
               <div class="colorGrid">
                 <label class="colorField"><input id="textColor" type="color" value="#fff5be">Textfarbe</label>
                 <label class="colorField"><input id="textBackground" type="color" value="#000000">Hintergrund</label>
@@ -528,6 +581,8 @@
               <div id="eventList" class="itemList" data-no-i18n></div>
               <div class="actionRow">
                 <button id="eventAddBtn" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"></use></svg>Neuer Termin</button>
+                <button id="icsOpenBtn" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-upload"></use></svg>Kalenderdatei importieren</button>
+                <button id="eventsCleanBtn" class="ghost" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#icon-trash"></use></svg>Vergangene löschen</button>
               </div>
               <div class="presetRow" aria-label="Vorlagen">
                 <span class="fieldLabel">Vorlagen</span>
@@ -537,6 +592,40 @@
                 <button class="ghost small" type="button" data-event-preset="waste">Müllabfuhr</button>
                 <button class="ghost small" type="button" data-event-preset="vacation">Urlaub</button>
                 <button class="ghost small" type="button" data-event-preset="appointment">Termin</button>
+              </div>
+            </section>
+
+            <section id="icsPanel" class="panel editorPanel" data-standalone hidden>
+              <h2><svg class="sectionIcon" aria-hidden="true"><use href="#icon-upload"></use></svg>Kalenderdatei importieren</h2>
+              <p>Viele Entsorger, Vereine und Kalender-Apps bieten ihre Termine als .ics-Datei an, zum Beispiel den Abfallkalender deiner Stadt. Die Datei bleibt in deinem Netz und wird nur im Browser gelesen.</p>
+              <div class="grid">
+                <label>
+                  Datei (.ics)
+                  <input id="icsFile" type="file" accept=".ics,text/calendar">
+                </label>
+                <label>
+                  Übernehmen als
+                  <select id="icsType">
+                    <option value="2">Müllabfuhr</option>
+                    <option value="0">Termin</option>
+                    <option value="1">Geburtstag</option>
+                    <option value="5">Erinnerung</option>
+                  </select>
+                </label>
+                <label>
+                  Anzeigen ab … Tage vorher
+                  <input id="icsLead" type="number" min="0" max="366" value="1" inputmode="numeric">
+                </label>
+                <label>
+                  Erinnerung
+                  <select id="icsAlert"></select>
+                </label>
+              </div>
+              <div id="icsNames" class="icsNames" data-no-i18n></div>
+              <p id="icsSummary" class="eventPreview" data-no-i18n></p>
+              <div class="actionRow">
+                <button id="icsApplyBtn" class="primary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#icon-check"></use></svg>Übernehmen</button>
+                <button id="icsCancelBtn" class="ghost" type="button">Abbrechen</button>
               </div>
             </section>
 
@@ -583,6 +672,10 @@
                   Anzeigen ab … Tage vorher
                   <input id="eventLead" type="number" min="0" max="366" inputmode="numeric">
                 </label>
+                <label>
+                  Erinnerung
+                  <select id="eventAlert"></select>
+                </label>
                 <label class="colorField"><input id="eventColor" type="color" value="#50b4ff">Farbe</label>
               </div>
               <label>
@@ -594,6 +687,7 @@
                 <input id="eventText" maxlength="200" placeholder="z. B. Noch {tage} Tage bis {name}!">
               </label>
               <p class="hint">Platzhalter: {name}, {tage}, {datum}, {zeit}, {alter}. Leer lassen für die automatische Anzeige.</p>
+              <p class="hint">Zur Erinnerungszeit piept der Summer und der Text läuft dreimal über die Uhr, auch bei ausgeschalteter Anzeige.</p>
               <p id="eventPreview" class="eventPreview" data-no-i18n></p>
               <div class="switchList">
                 <label class="check"><input id="eventShow" type="checkbox" checked>Auf der LED-Matrix anzeigen</label>
@@ -726,12 +820,13 @@
                 <h2><svg class="sectionIcon" aria-hidden="true"><use href="#icon-bell"></use></svg>Wecker</h2>
                 <span id="alarmsCount" class="chip" data-no-i18n></span>
               </div>
-              <p>Zur Weckzeit blinkt die Matrix und der Summer piept, bis du stoppst oder die Klingeldauer abgelaufen ist.</p>
+              <p>Zur Weckzeit blinkt die Matrix und der Summer piept, bis du stoppst oder die Klingeldauer abgelaufen ist. Ohne ausgewählten Wochentag klingelt ein Wecker genau einmal.</p>
               <div id="alarmList" class="alarmList" data-no-i18n></div>
               <div class="actionRow">
                 <button id="alarmAddBtn" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"></use></svg>Neuer Wecker</button>
                 <button id="alarmBuzzerTestBtn" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-bell"></use></svg>Summer testen</button>
               </div>
+              <p class="hint">Lichtwecker: Die Matrix wird vor der Weckzeit langsam hell, von Dunkelrot bis Warmweiß. Feiertage richten sich nach dem Bundesland unter Termine.</p>
               <p id="alarmBuzzerHint" class="hint" data-no-i18n></p>
               <div class="featureSaveRow inline">
                 <span id="alarmsState" class="hint" data-no-i18n></span>
@@ -952,6 +1047,35 @@
             </section>
 
             <section class="panel">
+              <h2><svg class="sectionIcon" aria-hidden="true"><use href="#icon-brightness"></use></svg>Stromversorgung und Helligkeitssensor</h2>
+              <div class="grid">
+                <label>
+                  Höchstens (mA, 0 = ohne Grenze)
+                  <input id="maxMilliamps" name="maxMilliamps" type="number" min="0" max="20000" step="100" inputmode="numeric">
+                </label>
+                <label>
+                  Helligkeitssensor-Pin
+                  <select id="ldrPin" name="ldrPin"></select>
+                </label>
+                <label class="ldrField">
+                  Messwert im Dunkeln
+                  <input id="ldrDark" name="ldrDark" type="number" min="0" max="4095" inputmode="numeric">
+                </label>
+                <label class="ldrField">
+                  Messwert im Hellen
+                  <input id="ldrBright" name="ldrBright" type="number" min="0" max="4095" inputmode="numeric">
+                </label>
+              </div>
+              <p class="hint">Die Uhr rechnet den Strombedarf der LEDs aus und dunkelt sehr helle Bilder so weit ab, dass die Grenze eingehalten wird. Stelle etwa 80 % dessen ein, was dein Netzteil liefert. Aktiv nach einem Neustart.</p>
+              <div class="ldrField actionRow">
+                <span id="ldrReadingLine" class="hint" data-no-i18n></span>
+                <button id="ldrDarkBtn" class="small" type="button">Jetzt ist es dunkel</button>
+                <button id="ldrBrightBtn" class="small" type="button">Jetzt ist es hell</button>
+              </div>
+              <p class="hint">Optional: Fotowiderstand (LDR, z. B. GL5528) von 3V3 an den Pin und 10 kΩ vom Pin an GND. Tagsüber regelt die Uhr dann zwischen Nacht-Helligkeit und eingestellter Helligkeit.</p>
+            </section>
+
+            <section class="panel">
               <h2><svg class="sectionIcon" aria-hidden="true"><use href="#icon-bell"></use></svg>Summer (aktiver Piezo, 3 V)</h2>
               <div class="grid">
                 <label>
@@ -1039,6 +1163,35 @@
               <p class="hint">Passwort: 8 bis 64 Zeichen oder leer. Ohne Passwort kann jeder in deinem WLAN die Uhr bedienen. Nach dem Speichern bleibst du mit den neuen Daten angemeldet.</p>
             </section>
 
+            <section class="panel">
+              <h2><svg class="sectionIcon" aria-hidden="true"><use href="#icon-home"></use></svg>Smart Home (MQTT)</h2>
+              <p>Verbindet die Uhr mit Home Assistant, ioBroker oder Node-RED. In Home Assistant erscheint sie automatisch mit Anzeige, Nachricht, Wecker und Timer.</p>
+              <div class="switchList">
+                <label class="check"><input id="mqttEnabled" name="mqttEnabled" type="checkbox">MQTT verwenden</label>
+                <label class="check mqttField"><input id="mqttDiscovery" name="mqttDiscovery" type="checkbox">In Home Assistant automatisch anmelden</label>
+              </div>
+              <div class="grid mqttField">
+                <label>
+                  Broker (IP-Adresse)
+                  <input id="mqttHost" name="mqttHost" maxlength="100" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="192.168.178.10">
+                </label>
+                <label>
+                  Port
+                  <input id="mqttPort" name="mqttPort" type="number" min="1" max="65535" inputmode="numeric">
+                </label>
+                <label>
+                  Benutzer (optional)
+                  <input id="mqttUser" name="mqttUser" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false">
+                </label>
+                <label>
+                  MQTT-Passwort
+                  <input id="mqttPassword" name="mqttPassword" type="password" maxlength="128" autocomplete="off" placeholder="Leer lassen zum Beibehalten" data-reveal>
+                </label>
+              </div>
+              <p id="mqttStateLine" class="hint" data-no-i18n></p>
+              <p class="hint mqttField">Die Verbindung ist unverschlüsselt und nur für das Heimnetz gedacht.</p>
+            </section>
+
             <section id="setupApSection" class="panel" hidden>
               <h2><svg class="sectionIcon" aria-hidden="true"><use href="#icon-wifi"></use></svg>Setup-WLAN</h2>
               <p>Dieses WLAN öffnet die Uhr, wenn sie sich nicht mit deinem WLAN verbinden kann.</p>
@@ -1064,7 +1217,14 @@
                 <div class="stat"><span>Firmware</span><strong id="updateFirmwareLine" data-no-i18n>-</strong></div>
                 <div class="stat"><span>Weboberfläche</span><strong id="updateWebLine" data-no-i18n>-</strong></div>
               </div>
-              <p class="hint">Updates laufen über WLAN. Die Weboberfläche ist Teil der Firmware und wird automatisch mit aktualisiert. Einstellungen, Termine, Lauftexte und Wecker bleiben erhalten. Bricht ein Update ab, läuft die bisherige Firmware unverändert weiter.</p>
+              <p class="hint">Updates laufen über WLAN. Die Weboberfläche ist Teil der Firmware und wird automatisch mit aktualisiert. Einstellungen, Termine, Lauftexte und Wecker bleiben erhalten. Bricht ein Update ab, läuft die bisherige Firmware unverändert weiter. Stürzt eine neue Version in der ersten Minute ab, startet die Uhr von selbst wieder die alte. Trenne sie in dieser Zeit nicht vom Strom.</p>
+            </section>
+            <section id="rollbackPanel" class="panel wizardPanel" hidden>
+              <div>
+                <h2><svg class="sectionIcon" aria-hidden="true"><use href="#icon-restart"></use></svg>Vorherige Version</h2>
+                <p>Startet wieder die Firmware, die vor dem letzten Update lief. Einstellungen bleiben erhalten.</p>
+              </div>
+              <button id="rollbackBtn" type="button">Vorherige Version starten</button>
             </section>
             <section class="panel updateSection">
               <h2><svg class="sectionIcon" aria-hidden="true"><use href="#icon-update"></use></svg>Firmware-Update</h2>
@@ -1441,10 +1601,11 @@
         <p id="restartOverlayText">Die Uhr startet neu. Die Weboberfläche lädt danach automatisch neu.</p>
       </section>
     </div>
-    <script src="/i18n.js?v=1.0.0" defer></script>
-    <script src="/updates.js?v=1.0.0" defer></script>
-    <script src="/setup.js?v=1.0.0" defer></script>
-    <script src="/app.js?v=1.0.0" defer></script>
-    <script src="/features.js?v=1.0.0" defer></script>
+    <script src="/i18n.js?v=1.1.0" defer></script>
+    <script src="/updates.js?v=1.1.0" defer></script>
+    <script src="/setup.js?v=1.1.0" defer></script>
+    <script src="/app.js?v=1.1.0" defer></script>
+    <script src="/ics.js?v=1.1.0" defer></script>
+    <script src="/features.js?v=1.1.0" defer></script>
   </body>
 </html>
